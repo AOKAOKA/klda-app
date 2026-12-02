@@ -1,0 +1,57 @@
+# KLDA App（开源 App 层）
+
+KLDA 是一个面向**自有设备/授权测试**的 Android 提权工具。本仓库只包含
+**App 层源码**：Compose UI、设备/内核检测、Shizuku 调用、服务器匹配与
+资产下载流程。
+
+> 这不是完整可提权的发行包。exploit 引擎、payload、`ko_patch`、后置脚本
+> 和内核模块（`kernelsu.ko`/`ksud` 等）属于私有敏感层，不在此仓库中。
+> 详见 `app/src/main/assets/README.md`。
+
+## 构建
+
+要求：
+
+- JDK 21
+- Android SDK 37（compileSdk 37）
+- Gradle 9.9.2（或兼容版本）
+- 目标 ABI：arm64-v8a
+
+```sh
+gradle :app:assembleDebug \
+  -PkldaServerBaseUrl=https://your-server.example \
+  -PkldaOfficialSha256=<你的签名证书 SHA-256>
+```
+
+- `kldaServerBaseUrl`：服务器根地址，默认是官方 `https://klda.aokaoka.top`。
+- `kldaOfficialSha256`：允许执行的 APK 签名证书 SHA-256。默认是官方证书；
+  自行构建时传自己的证书哈希。传空字符串会关闭签名校验（不建议）。
+- 本机 Android SDK 的 aapt2 不可用时，可在 `~/.gradle/gradle.properties`
+  设置 `android.aapt2FromMavenOverride=/path/to/aapt2`，不要提交到仓库。
+
+仓库不包含签名密钥。`assembleRelease` 产物默认未签名；官方发行包在私有
+环境用 `keystore.properties` 或 CI secret 签名。自行签名的包不能覆盖安装
+官方包。
+
+## 服务器协议
+
+App 通过 `/v1/match` 获取内核路线，并用 Ed25519 校验服务器下发的
+manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
+是官方服务器的公钥；自建服务器需要替换成你自己的公钥，或使用兼容的服务端。
+
+匹配失败的原因会在 UI 和日志里分类显示：服务维护（每日 00:00–08:00
+北京时间）、APK 哈希未授权、版本过旧、内核指纹不匹配、内核未适配、
+限流、绑定失效、502/超时/连接失败等。
+
+## 安全与使用边界
+
+- 仅用于你拥有或明确获授权的设备。
+- 不提供未授权访问、绕过他人设备安全的能力或支持。
+- 不写分区、不改 boot；具体路线以对应发行包/服务器说明为准。
+- 本项目与荣耀、KernelSU、SukiSU 等厂商/项目无官方关联。
+- 不提供任何担保；使用风险自负。
+
+## 许可证
+
+App 层源码采用 Apache License 2.0，见 `LICENSE`。
+第三方依赖与未包含的敏感资产见 `THIRD-PARTY-NOTICES.md`。

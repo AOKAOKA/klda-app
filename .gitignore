@@ -1,0 +1,27 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.idea/
+.DS_Store
+
+# Signing material — never commit
+*.keystore
+*.jks
+keystore.properties
+
+# Build artifacts / logs
+*.apk
+*.aab
+*.ap_
+*.log
+
+# Private exploit assets: source-only repo does not ship binaries
+/app/src/main/assets/*
+!/app/src/main/assets/README.md
