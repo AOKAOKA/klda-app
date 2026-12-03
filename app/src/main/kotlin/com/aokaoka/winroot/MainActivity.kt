@@ -135,7 +135,6 @@ private val MANAGER_PACKAGES = listOf(
 private val EXPLOIT_ROUTES = listOf(
     "CVE-2026-99491",
     "CVE-2026-53361",
-    "CVE-2026-98260",
     "CVE-2026-99233",
     "CVE-2026-43499",
 )
@@ -702,6 +701,10 @@ class WinRootRunner(private val context: Context) {
             append("[security] 非官方签名，已禁止执行")
             return
         }
+        if (state.exploitRoute == "CVE-2026-98260") {
+            append("[security] CVE-2026-98260 已因许可证停用")
+            return
+        }
         if (state.running) {
             stop()
             return
@@ -839,6 +842,16 @@ class WinRootRunner(private val context: Context) {
                             plainSha, plainSize, enc, match.ticket,
                         )
                     }
+                    // 引擎与配套脚本由服务器下发（App 不再内置），解压到对应
+                    // 路线目录；运行结束随 runAssetsDir 一起删除。
+                    val engineRef = assets.optJSONObject("engine")
+                    fun stageEngine(dest: File) {
+                        val ref = engineRef ?: throw IllegalStateException(
+                            "服务器没有 ${state.exploitRoute} 的引擎包，请重新匹配"
+                        )
+                        dest.mkdirs()
+                        unzipTo(fetchAsset(ref), dest)
+                    }
                     val script: String
                     if (kitRef != null) {
                         append("[stage] 外置套件：下载 kit…")
@@ -858,9 +871,6 @@ class WinRootRunner(private val context: Context) {
                         kitManagerPkg = kitPkg
                         val managerLabel = meta.optString("manager_label", kitPkg)
                         append("[stage] kit=$engine manager=$managerLabel($kitManagerPkg)")
-                        val runDir = File(stage, "98260")
-                        runDir.mkdirs()
-                        copyAsset("98260/run-jdy-kit.sh", File(runDir, "run-jdy-kit.sh"))
                         script = buildScriptJdyKit(stage, kitManagerPkg ?: "")
                     } else {
                     val selectedPkg = state.managerPkg!!
@@ -900,10 +910,7 @@ class WinRootRunner(private val context: Context) {
                         if (!d53361.mkdirs() && !d53361.isDirectory) {
                             throw IllegalStateException("无法创建 53361 staging 目录")
                         }
-                        copyAsset("53361/exp53361", File(d53361, "exp53361"))
-                        copyAsset("53361/ko_patch", File(d53361, "ko_patch"))
-                        copyAsset("53361/ksu_chain.sh", File(d53361, "ksu_chain.sh"))
-                        copyAsset("53361/cve53361-post.sh", File(d53361, "cve53361-post.sh"))
+                        stageEngine(d53361)
                         profileFile.copyTo(File(d53361, "profile"), overwrite = true)
                         val routeDir = File(stage, route)
                         if (!routeDir.mkdirs() && !routeDir.isDirectory) {
@@ -925,10 +932,7 @@ class WinRootRunner(private val context: Context) {
                         if (!d99233.mkdirs() && !d99233.isDirectory) {
                             throw IllegalStateException("无法创建 99233 staging 目录")
                         }
-                        copyAsset("99233/cve99233", File(d99233, "cve99233"))
-                        copyAsset("99233/cve99233-payload", File(d99233, "cve99233-payload"))
-                        copyAsset("99233/ko_patch", File(d99233, "ko_patch"))
-                        copyAsset("99233/cve99233-post.sh", File(d99233, "cve99233-post.sh"))
+                        stageEngine(d99233)
                         profileFile.copyTo(File(d99233, "profile"), overwrite = true)
                         symsFile.copyTo(File(d99233, "syms"), overwrite = true)
                         koFile.copyTo(File(d99233, "kernelsu.ko"), overwrite = true)
@@ -946,11 +950,7 @@ class WinRootRunner(private val context: Context) {
                         if (!d98260.mkdirs() && !d98260.isDirectory) {
                             throw IllegalStateException("无法创建 98260 staging 目录")
                         }
-                        copyAsset("98260/magicroot", File(d98260, "magicroot"))
-                        copyAsset("98260/libmagicroot.so", File(d98260, "libmagicroot.so"))
-                        copyAsset("98260/run-klda.sh", File(d98260, "run-klda.sh"))
-                        copyAsset("98260/root_stage.sh", File(d98260, "root_stage.sh"))
-                        copyAsset("98260/clean.sh", File(d98260, "clean.sh"))
+                        stageEngine(d98260)
                         ksudFile.copyTo(File(d98260, "ksud"), overwrite = true)
                         profileFile.copyTo(File(d98260, "98260.profile"), overwrite = true)
                         symsFile.copyTo(
@@ -962,23 +962,13 @@ class WinRootRunner(private val context: Context) {
                             "manager=$selectedPkg")
                         script = buildScript98260(stage, state.kernel)
                     } else {
-                        copyAsset("exp99491", File(stage, "exp99491"))
-                        copyAsset("99491/manager_crown.sh", File(stage, "manager_crown.sh"))
+                        stageEngine(stage)
                         profileFile.copyTo(File(stage, "profile"), overwrite = true)
                         symsFile.copyTo(File(stage, "syms"), overwrite = true)
                         koFile.copyTo(File(stage, "ksu.ko"), overwrite = true)
-                        if (state.kernel.contains("g08de1e2b38ba") && branch == "official") {
-                            copyAsset("99491-gt/ksu-g08de.ko", File(stage, "ksu.ko"))
-                            append("[stage] GT official KO=feikun g08de (CGA)")
-                        }
-                        if (state.kernel.contains("g2646292297b1") && branch == "official") {
-                            copyAsset("99491-gt/ksu-g264.ko", File(stage, "ksu.ko"))
-                            append("[stage] g264 official KO=MagicRoot g264 (CGA)")
-                        }
-                        if (state.kernel.contains("gaaa383620ebf") && branch == "official") {
-                            copyAsset("99491-x70/ksu-x70-cga.ko", File(stage, "ksu.ko"))
-                            append("[stage] x70 official KO=feikun CGA rebased")
-                        }
+                        // 飞坤 CGA KO 未获再分发授权，已移除；官方分支改用服务器
+                        // 下发的官方 KO。g08de/x70 上它可能不是 CGA 版本，失败时
+                        // 请改用 SukiSU Nova。
                         // g08de / x70 上官方 CGA KO 跳过 sucompat（L6a SKIPPED），
                         // 改用飞坤的用户态 su（su_lkm + overlay，不依赖 sucompat）。
                         // g264 官方 KO 自带 su_compat，暂不启用。
@@ -987,10 +977,11 @@ class WinRootRunner(private val context: Context) {
                             branch == "official"
                         if (suOverlay) {
                             val suDir = File(stage, "su")
-                            suDir.mkdirs()
-                            copyAsset("99491/su/su_lkm", File(suDir, "su_lkm"))
-                            copyAsset("99491/su/su_overlay_helper", File(suDir, "su_overlay_helper"))
-                            copyAsset("99491/su/su_optional.sh", File(suDir, "su_optional.sh"))
+                            if (!File(suDir, "su_lkm").isFile) {
+                                throw IllegalStateException(
+                                    "引擎包缺少 su overlay 文件，请重新匹配"
+                                )
+                            }
                             append("[stage] 官方 KernelSU 用户态 su overlay 已准备")
                         }
                         script = buildScript(stage, route, managerIdentities, suOverlay)
@@ -1041,7 +1032,6 @@ class WinRootRunner(private val context: Context) {
                             state = state.copy(root = "钩子异常", suggestReboot = true)
                         }
                         toast("内核钩子异常，请重启后再试")
-                        cleanInternal()
                     } else {
                     val rooted = checkRootInternal(managerRegistered)
                     if (rooted) {
@@ -1057,14 +1047,12 @@ class WinRootRunner(private val context: Context) {
                                 }
                             }
                         }
-                        cleanInternal()
                     } else if (rc == 0) {
                         append("[run] 完成，但未检测到 root；建议重启手机后再跑")
                         withContext(Dispatchers.Main) {
                             state = state.copy(suggestReboot = true)
                         }
                         toast("未检测到 root，建议重启后再试")
-                        cleanInternal()
                     } else {
                         append("[run] 失败；建议重启手机后再跑，并把日志发我")
                         withContext(Dispatchers.Main) {
@@ -1079,16 +1067,12 @@ class WinRootRunner(private val context: Context) {
                 append("[run] 异常: $t")
                 exportOk = if (liveUri != null) true else autoSaveLogs()
             } finally {
-                finishLiveSession(exportOk)
-                uploadRunLog()
-                child = null
-                releaseWakeLock()
-                state = state.copy(running = false, starting = false)
+                // 先做跑后清理，让清理结果进入日志和上传内容；再结束 live 会话。
                 // 服务器签发的资产不留在设备上：运行副本、外部 staging、
                 // 一次性下载目录和旧版明文缓存都在这里清掉。
                 withContext(NonCancellable + Dispatchers.IO) {
                     try {
-                        cleanInternal()
+                        cleanInternal(postRun = true)
                     } catch (_: Throwable) {
                     }
                     runCatching { runAssetsDir.deleteRecursively() }
@@ -1101,6 +1085,11 @@ class WinRootRunner(private val context: Context) {
                         File(context.filesDir, "server-assets").deleteRecursively()
                     }
                 }
+                finishLiveSession(exportOk)
+                uploadRunLog()
+                child = null
+                releaseWakeLock()
+                state = state.copy(running = false, starting = false)
             }
         }
         } finally {
@@ -1437,10 +1426,33 @@ class WinRootRunner(private val context: Context) {
         }
     }
 
-    private suspend fun cleanInternal(): CleanResult {
+    private suspend fun cleanInternal(postRun: Boolean = false): CleanResult {
         return try {
+            // 跑后深度清理：tracefs 用 shell 身份清；Enforcing 和 root 属主
+            // 的 tmp 文件必须真正放进 su -c 里执行（1.1.16 把它们放在 su 检查
+            // 之后，实际以 shell 身份静默失败）。
+            // AVC threshold 不自动写回：99233 会升到 4096、99491 会升到
+            // 917509，都是为了 KSU live 期间避免 AVC reclaim 卡顿；写回
+            // 512 会把卡顿带回来。它只影响缓存回收，重启即恢复默认。
+            val priv = "[ \"\$(cat /sys/fs/selinux/enforce 2>/dev/null)\" = \"0\" ] && " +
+                "/system/bin/setenforce 1 2>/dev/null; " +
+                "/system/bin/rm -rf /data/local/tmp/* /data/local/tmp/.[!.]* " +
+                "/data/local/tmp/..?* 2>/dev/null"
+            val deep = if (postRun) """
+                echo 0 > /sys/kernel/tracing/tracing_on 2>/dev/null
+                : > /sys/kernel/tracing/events/kmem/rss_stat/trigger 2>/dev/null
+                : > /sys/kernel/tracing/events/power/suspend_resume/trigger 2>/dev/null
+                printf '!suspend_resume\n' >> /sys/kernel/tracing/synthetic_events 2>/dev/null
+                if /system/bin/timeout 10 su -c 'id' </dev/null 2>/dev/null | grep -q 'uid=0'; then
+                  /system/bin/timeout 20 su -c '$priv' </dev/null 2>/dev/null
+                  AVC_NOW=${'$'}(cat /sys/fs/selinux/avc/cache_threshold 2>/dev/null)
+                  ENF_NOW=${'$'}(cat /sys/fs/selinux/enforce 2>/dev/null)
+                  echo "CLEAN_DEEP avc=${'$'}AVC_NOW enf=${'$'}ENF_NOW"
+                fi
+            """ else ""
             val script = """
                 set +e
+                $deep
                 rm -rf /data/local/tmp/* /data/local/tmp/.[!.]* /data/local/tmp/..?* 2>/dev/null
                 left=${'$'}(ls -A /data/local/tmp 2>/dev/null | wc -l)
                 if [ "${'$'}left" -eq 0 ]; then
@@ -1452,6 +1464,9 @@ class WinRootRunner(private val context: Context) {
             val process = newShizukuProcess(arrayOf("sh", "-c", script))
             val out = process.inputStream.bufferedReader().readText()
             val code = process.waitFor()
+            out.lineSequence().firstOrNull { it.startsWith("CLEAN_DEEP ") }?.let {
+                append("[clean] ${it.removePrefix("CLEAN_DEEP ")}（tracefs 已清；AVC 保留到重启）")
+            }
             if (code != 0) {
                 append("[clean] 失败: exit=$code")
                 CleanResult.Failed("exit=$code")
@@ -1684,12 +1699,6 @@ class WinRootRunner(private val context: Context) {
         else scope.launch(Dispatchers.Main) { update() }
     }
 
-    private fun copyAsset(name: String, out: File) {
-        context.assets.open(name).use { input ->
-            FileOutputStream(out).use { output -> input.copyTo(output, 65536) }
-        }
-    }
-
     /** 解压服务器下发的 kit zip；逐项校验规范化路径，拒绝目录穿越。 */
     private fun unzipTo(zip: File, dest: File) {
         dest.mkdirs()
@@ -1822,15 +1831,15 @@ class WinRootRunner(private val context: Context) {
                 "rm -rf \"\$D\"\n" +
                 "mkdir -p \"\$D\"\n" +
                 "cp -f \"\$S/\"* \"\$D\"/\n" +
-                "cp -f '$ext/98260/run-jdy-kit.sh' \"\$D/run-jdy-kit.sh\"\n" +
-                "chmod 755 \"\$D/jdy98260_ksu\" \"\$D/ksud\" \"\$D/run-jdy-kit.sh\" " +
+                "chmod 755 \"\$D/jdy98260_ksu\" \"\$D/ksud\" " +
                 "\"\$D/run-kit.sh\" \"\$D/magiskpolicy\" \"\$D/su_lkm\" " +
                 "\"\$D/su_overlay_helper\" 2>/dev/null || true\n" +
                 "chmod 644 \"\$D/kernelsu.ko\" \"\$D/ksu_syms.txt\" \"\$D/ksu_rules\" " +
                 "\"\$D/manager.apk\" \"\$D/kit.json\" \"\$D/su_optional.sh\" 2>/dev/null || true\n" +
                 "cd \"\$D\"\n" +
                 "if [ -f \"\$D/run-kit.sh\" ]; then exec sh \"\$D/run-kit.sh\"; fi\n" +
-                "exec sh \"\$D/run-jdy-kit.sh\"\n"
+                "echo 'KIT_FAIL=missing_run_kit (套件缺少 run-kit.sh)'\n" +
+                "exit 1\n"
     }
 
     private fun buildScript53361(
@@ -1928,8 +1937,12 @@ class WinRootRunner(private val context: Context) {
                 "export CC_M9_PAYLOAD=\"\$D/cve99233-payload\"\n" +
                 "export CC99233_REQUIRE_PROFILE=1\n" +
                 "cd \"\$D\"\n" +
-                "SLIDE=\$(./cve99233 leakprof | sed -n 's/.*slide=0x\\([0-9a-f]*\\).*/\\1/p')\n" +
-                "if [ -z \"\$SLIDE\" ]; then echo 'HB99233_LEAK=fail'; exit 1; fi\n" +
+                "echo \"HB99233_ENV uid=\$(id -u) selinux=\$(getenforce) uhid=\$(ls -l /dev/uhid 2>&1)\"\n" +
+                "if [ ! -x \"\$D/cve99233\" ]; then echo 'HB99233_ENGINE=missing'; ls -l \"\$D\"; exit 1; fi\n" +
+                "LEAK=\$(./cve99233 leakprof 2>&1)\n" +
+                "echo \"\$LEAK\"\n" +
+                "SLIDE=\$(printf '%s\\n' \"\$LEAK\" | sed -n 's/.*slide=0x\\([0-9a-f]*\\).*/\\1/p')\n" +
+                "if [ -z \"\$SLIDE\" ]; then echo 'HB99233_LEAK=fail'; ls -l \"\$D/profile\" \"\$D/cve99233\" 2>&1; exit 1; fi\n" +
                 "echo \"HB99233_SLIDE=0x\$SLIDE\"\n" +
                 "./ko_patch kernelsu.ko kernelsu-patched.ko syms \"0x\$SLIDE\" \"\$R\"\n" +
                 "cp -f kernelsu-patched.ko /data/local/tmp/cve99233-manager-patched.ko\n" +
@@ -3164,7 +3177,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AboutChip("99491 主力", KGreenBg, KGreen)
                 AboutChip("53361 实验", KAmberBg, KAmber)
-                AboutChip("98260 实验", KAmberBg, KAmber)
+                AboutChip("99233 实验", KAmberBg, KAmber)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -3183,9 +3196,12 @@ private fun AboutScreen(onBack: () -> Unit) {
             BasicText("感谢", style = TextStyle(
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
             Spacer(Modifier.height(10.dp))
-            PersonRow(R.drawable.avatar_aoki, "青木信史", "MagicRoot 作者 · 99491 / 53361 研究")
+            PersonRow(R.drawable.avatar_aoki, "青木信史", "CVE-2026-99491 / 53361 / 99233 研究")
             Spacer(Modifier.height(10.dp))
             PersonRow(R.drawable.avatar_k, "K'", "HAPT 作者 · 帮助与支持")
+            Spacer(Modifier.height(8.dp))
+            BasicText("KernelSU / SukiSU Nova：GPL-3.0 上游项目", style = TextStyle(
+                fontSize = 11.sp, color = KSub))
         }
         Spacer(Modifier.height(12.dp))
         GlassCard {
@@ -3197,7 +3213,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             BasicText(
-                "99491 为主力，53361 / 98260 为实验路线；内核资产由服务器按设备下发。",
+                "99491 为主力，53361 / 99233 / 43499 为实验路线；98260 已因许可证停用。内核资产由服务器按设备下发。",
                 style = TextStyle(fontSize = 11.sp, lineHeight = 17.sp, color = KSub),
             )
         }
@@ -3222,15 +3238,27 @@ private fun AboutScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         GlassCard {
-            BasicText("版权与许可", style = TextStyle(
+            BasicText("版权与开源许可", style = TextStyle(
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
             Spacer(Modifier.height(6.dp))
-            BasicText("KLDA © 2026 AOKAOKA · 保留所有权利", style = TextStyle(
+            BasicText("KLDA © 2026 AOKAOKA · App 层源码以 Apache-2.0 许可", style = TextStyle(
                 fontSize = 12.sp, color = KText))
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             BasicText(
-                "未经许可不得复制、修改、分发或商用；CVE-2026-53361 harness 以 MPL-2.0 分发，" +
-                    "其余第三方组件遵循各自许可证。",
+                "第三方组件：\n" +
+                    "• CVE-2026-99491：GPL-2.0\n" +
+                    "• CVE-2026-53361：MPL-2.0\n" +
+                    "• CVE-2026-99233：MPL-2.0\n" +
+                    "• KernelSU / SukiSU Nova：GPL-3.0\n" +
+                    "• ko_patch：MIT\n" +
+                    "• AndroidX / Compose / Kotlin / Miuix / Shizuku：Apache-2.0\n" +
+                    "• eddsa：CC0-1.0",
+                style = TextStyle(fontSize = 11.sp, lineHeight = 18.sp, color = KSub),
+            )
+            Spacer(Modifier.height(6.dp))
+            BasicText(
+                "完整许可证文本随 APK 放在 assets/licenses/。源码包暂不公开。" +
+                    "CVE-2026-98260 路线因许可证已停用，不再分发 MagicRoot 二进制。",
                 style = TextStyle(fontSize = 11.sp, lineHeight = 17.sp, color = KSub),
             )
         }

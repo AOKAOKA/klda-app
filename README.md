@@ -51,6 +51,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 - 本项目与荣耀、KernelSU、SukiSU 等厂商/项目无官方关联。
 - 不提供任何担保；使用风险自负。
 
+## 当前对应版本
+
+- KLDA `1.1.17`（versionCode `10117`）
+- APK sha256 `1718234e0a4ad7410f1f0512f93f922b990ee145d26e9d76f1f1474c70579914`
+
 ## 许可证
 
 App 层源码采用 Apache License 2.0，见 `LICENSE`。
