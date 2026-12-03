@@ -1,0 +1,26 @@
+KLDA App 层第三方组件
+=====================
+
+AndroidX Activity / Compose / Foundation
+  Apache-2.0
+  https://developer.android.com/jetpack
+
+Kotlin / kotlinx-coroutines
+  Apache-2.0
+  https://github.com/JetBrains/kotlin
+
+top.yukonga.miuix.kmp (Miuix)
+  Apache-2.0
+  https://github.com/YuKongA/Miuix
+
+dev.rikka.shizuku:api / provider
+  Apache-2.0
+  https://github.com/RikkaApps/Shizuku
+
+Android Gradle Plugin / Gradle
+  Apache-2.0（构建工具，不随 APK 运行）
+
+完整许可证文本见 Apache-2.0.txt。
+
+本仓库不包含 exploit 引擎、payload、ko_patch、KernelSU/SukiSU 的 KO 或 ksud、
+设备 profile、服务器客户端、邀请码/绑定逻辑或服务器凭据。

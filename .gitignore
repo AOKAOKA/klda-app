@@ -25,3 +25,5 @@ keystore.properties
 # Private exploit assets: source-only repo does not ship binaries
 /app/src/main/assets/*
 !/app/src/main/assets/README.md
+!/app/src/main/assets/licenses/
+!/app/src/main/assets/licenses/**

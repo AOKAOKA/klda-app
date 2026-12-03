@@ -1,11 +1,11 @@
-# KLDA App（开源 App 层）
+# KLDA App（公开 App 层）
 
-KLDA 是一个面向**自有设备/授权测试**的 Android 提权工具。本仓库只包含
-**App 层源码**：Compose UI、设备/内核检测、Shizuku 调用、服务器匹配与
-资产下载流程。
+KLDA 是一个面向**自有设备/授权测试**的 Android 临时 root 项目。本仓库只公开
+**App 层**：Compose UI、设备/内核检测、Shizuku 调用、管理器选择、日志与清理。
 
-> 这不是完整可提权的发行包。exploit 引擎、payload、`ko_patch`、后置脚本
-> 和内核模块（`kernelsu.ko`/`ksud` 等）属于私有敏感层，不在此仓库中。
+> 公开 App 层**不连接服务器**，也不包含 exploit 引擎、payload、`ko_patch`、
+> KernelSU/SukiSU 的 KO 或 `ksud`、设备 profile、邀请码/绑定逻辑和资产下载。
+> 它不能直接提权；需要自建者自行接入匹配和引擎，并承担授权责任。
 > 详见 `app/src/main/assets/README.md`。
 
 ## 构建
@@ -18,43 +18,42 @@ KLDA 是一个面向**自有设备/授权测试**的 Android 提权工具。本�
 - 目标 ABI：arm64-v8a
 
 ```sh
-gradle :app:assembleDebug \
-  -PkldaServerBaseUrl=https://your-server.example \
-  -PkldaOfficialSha256=<你的签名证书 SHA-256>
+gradle :app:assembleDebug
 ```
 
-- `kldaServerBaseUrl`：服务器根地址，默认是官方 `https://klda.aokaoka.top`。
-- `kldaOfficialSha256`：允许执行的 APK 签名证书 SHA-256。默认是官方证书；
-  自行构建时传自己的证书哈希。传空字符串会关闭签名校验（不建议）。
+- 本仓库没有服务器地址、签名证书哈希或 API key 的默认值。
+- 仓库不包含签名密钥。`assembleRelease` 产物默认未签名；需要分发时请使用
+  你自己的签名配置，不要把 keystore 提交到仓库。
 - 本机 Android SDK 的 aapt2 不可用时，可在 `~/.gradle/gradle.properties`
   设置 `android.aapt2FromMavenOverride=/path/to/aapt2`，不要提交到仓库。
 
-仓库不包含签名密钥。`assembleRelease` 产物默认未签名；官方发行包在私有
-环境用 `keystore.properties` 或 CI secret 签名。自行签名的包不能覆盖安装
-官方包。
+## 公开范围
 
-## 服务器协议
+保留：
 
-App 通过 `/v1/match` 获取内核路线，并用 Ed25519 校验服务器下发的
-manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
-是官方服务器的公钥；自建服务器需要替换成你自己的公钥，或使用兼容的服务端。
+- Compose UI、主题与关于页；
+- 设备/内核信息读取；
+- Shizuku 权限请求与 `su` 状态检查；
+- KernelSU 官方 / SukiSU Nova 管理器检测、选择与打开；
+- `/data/local/tmp` 清理、日志显示与本地日志文件。
 
-匹配失败的原因会在 UI 和日志里分类显示：服务维护（每日 00:00–08:00
-北京时间）、APK 哈希未授权、版本过旧、内核指纹不匹配、内核未适配、
-限流、绑定失效、502/超时/连接失败等。
+不在本仓库：
+
+- `ServerClient`、`SignatureCheck`、服务器匹配与 manifest 验签；
+- 邀请码兑换、设备绑定/解绑、token 持久化；
+- exploit 引擎、payload、`ko_patch`、KO、`ksud`、设备 profile；
+- 资产下载、运行日志上传、默认服务器和 QQ 群入口。
+
+版本标识为 `1.1.17-open`（versionCode `10117`），**不对应官方 APK**，也不使用
+官方服务器的签名或鉴权配置。
 
 ## 安全与使用边界
 
 - 仅用于你拥有或明确获授权的设备。
-- 不提供未授权访问、绕过他人设备安全的能力或支持。
-- 不写分区、不改 boot；具体路线以对应发行包/服务器说明为准。
+- 本 App 层本身不执行提权、不写 boot 或分区。
+- 如果你自行接入引擎或服务器，请自行确认上游许可证、设备授权和当地法律。
 - 本项目与荣耀、KernelSU、SukiSU 等厂商/项目无官方关联。
 - 不提供任何担保；使用风险自负。
-
-## 当前对应版本
-
-- KLDA `1.1.17`（versionCode `10117`）
-- APK sha256 `1718234e0a4ad7410f1f0512f93f922b990ee145d26e9d76f1f1474c70579914`
 
 ## 许可证
 

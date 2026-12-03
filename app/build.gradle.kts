@@ -16,17 +16,7 @@ android {
         minSdk = 31
         targetSdk = 37
         versionCode = 10117
-        versionName = "1.1.17"
-        // 开源自构建可以覆盖这两个值：
-        //   -PkldaServerBaseUrl=https://your-server.example
-        //   -PkldaOfficialSha256=<你的签名证书 SHA-256，留空表示不校验>
-        val serverUrl = (project.findProperty("kldaServerBaseUrl") as String?)
-            ?.trim()?.takeIf { it.isNotEmpty() } ?: "https://klda.aokaoka.top"
-        val officialSha = (project.findProperty("kldaOfficialSha256") as String?)
-            ?.trim()
-            ?: "10eb995a7f596ca4f60914a2db152f0960614f0ef5ccc23973fa0fde452ce749"
-        buildConfigField("String", "SERVER_BASE_URL", "\"$serverUrl\"")
-        buildConfigField("String", "OFFICIAL_SHA256", "\"$officialSha\"")
+        versionName = "1.1.17-open"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -41,7 +31,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     compileOptions {
@@ -70,6 +59,4 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    // 纯 Java Ed25519，只作为系统 provider 缺失时的验签兜底（约 62 KB）。
-    implementation("net.i2p.crypto:eddsa:0.3.0")
 }
