@@ -53,8 +53,8 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.17`（versionCode `10117`）
-- APK sha256 `1718234e0a4ad7410f1f0512f93f922b990ee145d26e9d76f1f1474c70579914`
+- KLDA `1.1.18`（versionCode `10118`）
+- APK sha256 `39fac85097ddcd6727f96ac05498afeb10fd6657969318294a82fde97b32564c`
 
 ## 许可证
 

@@ -480,6 +480,14 @@ class WinRootRunner(private val context: Context) {
                 "服务器没有这个内核的适配路线：${state.kernel.ifBlank { "当前内核" }}"
             lower.contains("rate_limited") || http == 429 ->
                 "请求过于频繁，请稍后再试$suffix"
+            lower.contains("invalid_invite") || lower.contains("invite_invalid") ->
+                "邀请码无效，请重新获取后再试"
+            lower.contains("invite_expired") ->
+                "邀请码已过期，请重新获取后再试"
+            lower.contains("invite_exhausted") || lower.contains("invite_used") ->
+                "邀请码已用完，请重新获取后再试"
+            lower.contains("device_revoked") ->
+                "设备绑定已被撤销，请重新兑换邀请码"
             lower.contains("invalid_token") || lower.contains("unauthorized") ||
                 (lower.contains("token") && lower.contains("invalid")) ->
                 "设备绑定已失效，请重新兑换邀请码"
@@ -491,7 +499,7 @@ class WinRootRunner(private val context: Context) {
                 lower.contains("gateway timeout") ->
                 maintenanceOr("服务器暂不可用$suffix（API 可能未启动或网关错误），请稍后再试")
             http == 426 -> "当前版本过旧，服务器拒绝服务，请更新"
-            http == 403 -> "服务器拒绝：APK 哈希或设备绑定校验失败$suffix"
+            http == 403 -> "服务器拒绝访问（可能邀请码、APK 哈希或设备绑定异常）$suffix"
             lower.contains("failed to connect") || lower.contains("connectexception") ||
                 lower.contains("timeout") || lower.contains("timed out") ||
                 lower.contains("unable to resolve host") ||
