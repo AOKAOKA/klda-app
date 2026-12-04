@@ -53,8 +53,9 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.18`（versionCode `10118`）
-- APK sha256 `39fac85097ddcd6727f96ac05498afeb10fd6657969318294a82fde97b32564c`
+- KLDA `1.1.19`（versionCode `10119`）
+- APK sha256 `d8bba2ce56f61f227faee09313e9c8f19ddbb8f3b596cbee923c4529f10ca84f`
+- 1.1.19 新增「设置 → 高级」两个开关：隐藏 SELinux 状态（默认开启）、安全模式（默认关闭）。
 
 ## 许可证
 

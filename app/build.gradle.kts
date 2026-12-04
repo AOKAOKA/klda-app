@@ -15,8 +15,8 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10118
-        versionName = "1.1.18"
+        versionCode = 10119
+        versionName = "1.1.19"
         // 开源自构建可以覆盖这两个值：
         //   -PkldaServerBaseUrl=https://your-server.example
         //   -PkldaOfficialSha256=<你的签名证书 SHA-256，留空表示不校验>
