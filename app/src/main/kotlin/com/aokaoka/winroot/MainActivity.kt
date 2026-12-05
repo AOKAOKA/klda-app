@@ -1020,6 +1020,7 @@ class WinRootRunner(private val context: Context) {
                     child = process
                     var managerRegistered = false
                     var managerFailed = false
+                    var engineSawRoot = false
                     var safeModeHandledByEngine = false
                     var syscallBroken = false
                     var parkedMarked = false
@@ -1036,6 +1037,7 @@ class WinRootRunner(private val context: Context) {
                             }
                             if (text.contains("KSU_MANAGER_CROWNED=") ||
                                 text.contains("manager already crowned") ||
+                                text.contains("manager crown rc=0") ||
                                 text.contains("manager extension add: ok") ||
                                 text.contains("manager registered via extension") ||
                                 text.contains("manager registered via legacy ioctls") ||
@@ -1048,6 +1050,10 @@ class WinRootRunner(private val context: Context) {
                                 text.contains("KSU_LOAD=OK") ||
                                 text.contains("KIT_DONE")) {
                                 managerRegistered = true
+                            }
+                            if (text.contains("context=u:r:ksu:s0") ||
+                                text.contains("uid=0(root)")) {
+                                engineSawRoot = true
                             }
                             if (text.contains("HB53361_MANAGER=uncertain") ||
                                 text.contains("HB53361_MANAGER=fail") ||
@@ -1072,7 +1078,7 @@ class WinRootRunner(private val context: Context) {
                         }
                         toast("内核钩子异常，请重启后再试")
                     } else {
-                    val rooted = checkRootInternal(managerRegistered)
+                    val rooted = checkRootInternal(managerRegistered, engineSawRoot)
                     if (rooted) {
                         applySelinuxHide(state.selinuxHide)
                         if (!safeModeHandledByEngine) {
@@ -1204,12 +1210,23 @@ class WinRootRunner(private val context: Context) {
         wakeLock = null
     }
 
-    private suspend fun checkRootInternal(managerRegistered: Boolean = false): Boolean {
+    private suspend fun checkRootInternal(
+        managerRegistered: Boolean = false,
+        engineSawRoot: Boolean = false,
+    ): Boolean {
+        if (engineSawRoot) {
+            withContext(Dispatchers.Main) {
+                state = state.copy(root = "已就绪", suggestReboot = false)
+            }
+            append("[root] 引擎输出已确认 root（u:r:ksu:s0）")
+            return true
+        }
         return try {
             val cmd = "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
                 "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
                 "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
-                "if [ -x \"\$K\" ]; then \"\$K\" debug su -c 'id; getenforce' 2>&1; " +
+                "if [ -x \"\$K\" ]; then " +
+                "printf 'id; getenforce; exit\\n' | \"\$K\" debug su 2>&1; " +
                 "else su -c 'id; getenforce' 2>&1; fi"
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val text = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
@@ -1254,8 +1271,8 @@ class WinRootRunner(private val context: Context) {
                 "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
                 "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
                 "if [ -x \"\$K\" ]; then " +
-                "\"\$K\" debug su -c \"\$K feature set selinux_hide $value\" 2>&1; " +
-                "\"\$K\" debug su -c \"\$K feature get selinux_hide\" 2>&1; " +
+                "printf '%s\\nexit\\n' \"\$K feature set selinux_hide $value\" | \"\$K\" debug su 2>&1; " +
+                "printf '%s\\nexit\\n' \"\$K feature get selinux_hide\" | \"\$K\" debug su 2>&1; " +
                 "else SU=/data/adb/ksu/bin/su; [ -x \"\$SU\" ] || SU=su; " +
                 "\"\$SU\" -c \"\$K feature set selinux_hide $value\" 2>&1; fi"
         try {
