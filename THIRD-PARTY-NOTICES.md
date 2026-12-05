@@ -18,6 +18,8 @@ App 层源码使用/依赖的第三方项目：
 
 - KernelSU / SukiSU Nova：GPL-3.0（提供对应源码和构建脚本）
 - CVE-2026-99233 上游：MPL-2.0（保留许可证和修改说明）
+- CVE-2026-98260：MIT（woshigenm 上游）；发行包包含重建后的
+  `magicroot` / `libmagicroot.so`，需保留 MIT 声明与上游地址
 - 其它上游仓库：先确认 LICENSE；没有许可证的代码不要默认再分发
 
 ## 美术素材

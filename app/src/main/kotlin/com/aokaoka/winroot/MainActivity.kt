@@ -729,10 +729,6 @@ class WinRootRunner(private val context: Context) {
             append("[security] 非官方签名，已禁止执行")
             return
         }
-        if (state.exploitRoute == "CVE-2026-98260") {
-            append("[security] CVE-2026-98260 已因许可证停用")
-            return
-        }
         if (state.running) {
             stop()
             return
@@ -1023,6 +1019,7 @@ class WinRootRunner(private val context: Context) {
                     val process = newShizukuProcess(arrayOf("sh", "-c", script))
                     child = process
                     var managerRegistered = false
+                    var managerFailed = false
                     var safeModeHandledByEngine = false
                     var syscallBroken = false
                     var parkedMarked = false
@@ -1052,6 +1049,11 @@ class WinRootRunner(private val context: Context) {
                                 text.contains("KIT_DONE")) {
                                 managerRegistered = true
                             }
+                            if (text.contains("HB53361_MANAGER=uncertain") ||
+                                text.contains("HB53361_MANAGER=fail") ||
+                                text.contains("[!] ksu: manager registration failed")) {
+                                managerFailed = true
+                            }
                             if (text.contains("KSU_SYSCALL_BROKEN=1")) {
                                 syscallBroken = true
                             }
@@ -1079,6 +1081,9 @@ class WinRootRunner(private val context: Context) {
                             append("[safe] 引擎已处理安全模式")
                         }
                         append("[run] 完成；可以打开管理器")
+                        if (managerFailed && !managerRegistered) {
+                            append("[manager] 官方管理器注册失败；管理器可能不加载，建议重启或改用 SukiSU Nova")
+                        }
                         if (managerRegistered) {
                             val pkg = if (kitRoute) kitManagerPkg else state.managerPkg
                             if (pkg != null) {
@@ -1201,7 +1206,12 @@ class WinRootRunner(private val context: Context) {
 
     private suspend fun checkRootInternal(managerRegistered: Boolean = false): Boolean {
         return try {
-            val process = newShizukuProcess(arrayOf("sh", "-c", "su -c 'id; getenforce' 2>&1"))
+            val cmd = "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
+                "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
+                "if [ -x \"\$K\" ]; then \"\$K\" debug su -c 'id; getenforce' 2>&1; " +
+                "else su -c 'id; getenforce' 2>&1; fi"
+            val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val text = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
             process.waitFor()
             val ready = text.contains("uid=0") || text.contains("u:r:ksu:s0")
@@ -1240,11 +1250,14 @@ class WinRootRunner(private val context: Context) {
 
     private fun applySelinuxHide(enabled: Boolean) {
         val value = if (enabled) "1" else "0"
-        val cmd = "SU=/data/adb/ksu/bin/su; [ -x \"\$SU\" ] || SU=su; " +
-                "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
+        val cmd = "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
                 "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
-                "\"\$SU\" -c \"\$K feature set selinux_hide $value\" 2>&1; " +
-                "\"\$SU\" -c \"\$K feature get selinux_hide\" 2>&1"
+                "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
+                "if [ -x \"\$K\" ]; then " +
+                "\"\$K\" debug su -c \"\$K feature set selinux_hide $value\" 2>&1; " +
+                "\"\$K\" debug su -c \"\$K feature get selinux_hide\" 2>&1; " +
+                "else SU=/data/adb/ksu/bin/su; [ -x \"\$SU\" ] || SU=su; " +
+                "\"\$SU\" -c \"\$K feature set selinux_hide $value\" 2>&1; fi"
         try {
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8)
@@ -3343,7 +3356,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             BasicText(
-                "99491 为主力，53361 / 99233 / 43499 为实验路线；98260 已因许可证停用。内核资产由服务器按设备下发。",
+                "99491 为主力，53361 / 99233 / 43499 / 98260 为实验路线。内核资产由服务器按设备下发。",
                 style = TextStyle(fontSize = 11.sp, lineHeight = 17.sp, color = KSub),
             )
         }
@@ -3379,6 +3392,7 @@ private fun AboutScreen(onBack: () -> Unit) {
                     "• CVE-2026-99491：GPL-2.0\n" +
                     "• CVE-2026-53361：MPL-2.0\n" +
                     "• CVE-2026-99233：MPL-2.0\n" +
+                    "• CVE-2026-98260：MIT（woshigenm 上游重建）\n" +
                     "• KernelSU / SukiSU Nova：GPL-3.0\n" +
                     "• ko_patch：MIT\n" +
                     "• AndroidX / Compose / Kotlin / Miuix / Shizuku：Apache-2.0\n" +
@@ -3388,7 +3402,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             BasicText(
                 "完整许可证文本随 APK 放在 assets/licenses/。源码包暂不公开。" +
-                    "CVE-2026-98260 路线因许可证已停用，不再分发 MagicRoot 二进制。",
+                    "CVE-2026-98260 使用 woshigenm 的 MIT 上游重建，完整声明见第三方许可。",
                 style = TextStyle(fontSize = 11.sp, lineHeight = 17.sp, color = KSub),
             )
         }

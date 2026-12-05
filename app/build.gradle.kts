@@ -15,33 +15,35 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10119
-        versionName = "1.1.19"
-        // 开源自构建可以覆盖这两个值：
-        //   -PkldaServerBaseUrl=https://your-server.example
-        //   -PkldaOfficialSha256=<你的签名证书 SHA-256，留空表示不校验>
-        val serverUrl = (project.findProperty("kldaServerBaseUrl") as String?)
-            ?.trim()?.takeIf { it.isNotEmpty() } ?: "https://klda.aokaoka.top"
-        val officialSha = (project.findProperty("kldaOfficialSha256") as String?)
-            ?.trim()
-            ?: "10eb995a7f596ca4f60914a2db152f0960614f0ef5ccc23973fa0fde452ce749"
-        buildConfigField("String", "SERVER_BASE_URL", "\"$serverUrl\"")
-        buildConfigField("String", "OFFICIAL_SHA256", "\"$officialSha\"")
+        versionCode = 10121
+        versionName = "1.1.21"
         ndk {
             abiFilters += "arm64-v8a"
         }
     }
 
-    // 公开仓库不携带签名密钥。release 默认不签名；官方发布包在私有
-    // 环境里用 keystore.properties/CI secret 签名。debug 用默认调试密钥。
+    signingConfigs {
+        create("winroot") {
+            storeFile = rootProject.file("winroot.keystore")
+            storePassword = "android"
+            keyAlias = "winroot"
+            keyPassword = "android"
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
     buildTypes {
-        getByName("debug") {}
-        getByName("release") {}
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("winroot")
+        }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("winroot")
+        }
     }
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     compileOptions {
