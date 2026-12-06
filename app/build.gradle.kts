@@ -15,8 +15,8 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10122
-        versionName = "1.1.22"
+        versionCode = 10123
+        versionName = "1.1.23"
         ndk {
             abiFilters += "arm64-v8a"
         }

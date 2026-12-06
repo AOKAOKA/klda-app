@@ -501,16 +501,16 @@ class WinRootRunner(private val context: Context) {
             lower.contains("rate_limited") || http == 429 ->
                 "请求过于频繁，请稍后再试$suffix"
             lower.contains("invalid_invite") || lower.contains("invite_invalid") ->
-                "邀请码无效，请重新获取后再试"
+                "邀请码无效。请到群里 @塔菲 发「邀请码」重新领一张"
             lower.contains("invite_expired") ->
-                "邀请码已过期，请重新获取后再试"
+                "邀请码已过期。请到群里 @塔菲 发「邀请码」重新领一张"
             lower.contains("invite_exhausted") || lower.contains("invite_used") ->
-                "邀请码已用完，请重新获取后再试"
+                "这个码已被用过（换手机/恢复出厂后常见）。请到群里 @塔菲 发「换码」领一张新的"
             lower.contains("device_revoked") ->
-                "设备绑定已被撤销，请重新兑换邀请码"
+                "设备绑定已撤销。请到群里 @塔菲 发「换码」重新领一张"
             lower.contains("invalid_token") || lower.contains("unauthorized") ||
                 (lower.contains("token") && lower.contains("invalid")) ->
-                "设备绑定已失效，请重新兑换邀请码"
+                "设备绑定已失效。请到群里 @塔菲 发「换码」重新领一张"
             lower.contains("no_route") || lower.contains("route_disabled") ||
                 lower.contains("disabled") ->
                 "这个内核的提权路线暂未开放"
