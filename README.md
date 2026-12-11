@@ -53,10 +53,9 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.46`（versionCode `10146`）
-- APK sha256 `9f6472c5c058d9733ab96a09ea7d519015a141f6a4c6b1244f7404420ebd481a`
-- 1.1.46：自动选择优先 99491；跑前预检同 boot 已加载模块；GT+Nova 不兼容提示；
-  关于页新增开发者 GitHub；服务器旁 QQ 群可点击跳转。
+- KLDA `1.1.47`（versionCode `10147`）
+- APK sha256 `7d2c2fe4be2e3f1802035bc0c1c4f5b7523180653164b36fb6d11255d21891fd`
+- 1.1.47：路线状态文案改为「可用 / 适配完成 / 测试中 / 不可用」；其余同 1.1.46。
 
 ## 许可证
 

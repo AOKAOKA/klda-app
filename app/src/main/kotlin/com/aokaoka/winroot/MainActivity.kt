@@ -150,10 +150,10 @@ private val EXPLOIT_ROUTES = listOf(
 )
 
 private fun routeStatusLabel(status: String): String = when (status) {
-    "verified" -> "已验证"
-    "static" -> "静态适配"
-    "experimental" -> "实验性"
-    "disabled" -> "已停用"
+    "verified" -> "可用"
+    "static" -> "适配完成"
+    "experimental" -> "测试中"
+    "disabled" -> "不可用"
     else -> status
 }
 
