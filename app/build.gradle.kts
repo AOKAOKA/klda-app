@@ -15,11 +15,14 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10123
-        versionName = "1.1.23"
+        versionCode = 10146
+        versionName = "1.1.46"
         ndk {
             abiFilters += "arm64-v8a"
         }
+        // 开源仓库不内置服务地址与官方签名；自行构建时按需填写。
+        buildConfigField("String", "SERVER_BASE_URL", "\"\"")
+        buildConfigField("String", "OFFICIAL_SHA256", "\"\"")
     }
 
     signingConfigs {
@@ -44,6 +47,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

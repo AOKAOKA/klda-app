@@ -53,9 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.19`（versionCode `10119`）
-- APK sha256 `d8bba2ce56f61f227faee09313e9c8f19ddbb8f3b596cbee923c4529f10ca84f`
-- 1.1.19 新增「设置 → 高级」两个开关：隐藏 SELinux 状态（默认开启）、安全模式（默认关闭）。
+- KLDA `1.1.46`（versionCode `10146`）
+- APK sha256 `9f6472c5c058d9733ab96a09ea7d519015a141f6a4c6b1244f7404420ebd481a`
+- 1.1.46：自动选择优先 99491；跑前预检同 boot 已加载模块；GT+Nova 不兼容提示；
+  关于页新增开发者 GitHub；服务器旁 QQ 群可点击跳转。
 
 ## 许可证
 

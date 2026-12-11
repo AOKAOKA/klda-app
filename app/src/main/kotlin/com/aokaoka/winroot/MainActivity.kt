@@ -2,6 +2,8 @@ package com.aokaoka.winroot
 
 import android.app.Activity
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -59,7 +61,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -92,11 +93,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -123,6 +128,7 @@ private const val KEY_MANAGER_PKG = "manager_pkg"
 private const val KEY_SERVER_TOKEN = "server_token"
 private const val KEY_SERVER_TOKEN_EXPIRES = "server_token_expires"
 private const val KEY_AUTO_UPLOAD = "auto_upload"
+private const val KEY_AUTO_ROUTE = "auto_route"
 private const val KEY_SELINUX_HIDE = "selinux_hide"
 private const val KEY_SAFE_MODE = "safe_mode"
 private const val KEY_DISCLAIMER_ACK = "disclaimer_ack"
@@ -138,6 +144,8 @@ private val EXPLOIT_ROUTES = listOf(
     "CVE-2026-99491",
     "CVE-2026-53361",
     "CVE-2026-99233",
+    "CVE-2026-99235",
+    "CVE-2026-99490",
     "CVE-2026-43499",
 )
 
@@ -160,6 +168,8 @@ private val EXPLOIT_REPOS = listOf(
     Repo("MagicRoot", "临时 root / profile 参考", "https://github.com/Aoki-Shinshi/MagicRoot"),
     Repo("CVE-2026-53361", "AF_UNIX UAF 路线", "https://github.com/Aoki-Shinshi/CVE-2026-53361"),
     Repo("CVE-2026-99233", "tracefs fake ring-buffer 写", "https://github.com/Aoki-Shinshi/CVE-2026-99233"),
+    Repo("CVE-2026-99235", "tracefs hist field-var UAF", "https://github.com/Aoki-Shinshi/CVE-2026-99235"),
+    Repo("CVE-2026-99490", "Wacom shared->pen UAF 写", "https://github.com/Aoki-Shinshi/CVE-2026-99490"),
     Repo("KernelSU", "官方管理器 / ksud / 6.6 LKM", "https://github.com/tiann/KernelSU"),
     Repo("SukiSU Nova", "SukiSU Nova 分支", "https://github.com/SukiSU-Nova/SukiSU-Nova"),
 )
@@ -195,6 +205,8 @@ data class WinRootState(
     // 服务器匹配成功后按 release 生成的设备键，用于本地没有内置表的新内核。
     val serverRouteKey: String? = null,
     val exploitRoute: String = "CVE-2026-99491",
+    // 自动跟随服务器推荐的路线；手动选择后关闭，偏好会持久化。
+    val autoRoute: Boolean = true,
     val shizuku: String = "未连接",
     val root: String = "未检查",
     val suggestReboot: Boolean = false,
@@ -206,11 +218,13 @@ data class WinRootState(
     val online: Boolean = true,
     val serverKernel: String = "",
     val serverRoutes: List<ServerRouteSummary> = emptyList(),
+    val recommendedRoute: String? = null,
     val serverError: String = "",
     val updateRequired: Boolean = false,
     val updateMessage: String = "",
     val latestVersionName: String = "",
     val inviteCode: String = "",
+    val claimCode: String = "",
     val serverToken: String? = null,
     val serverTokenExpires: String? = null,
     val autoUpload: Boolean = true,
@@ -244,8 +258,10 @@ class WinRootRunner(private val context: Context) {
     }
     private var serverMatch: ServerMatch? = null
     private var lastVersionCheck = 0L
+    private var lastRootProbeAt = 0L
     private var pendingRun = false
     private var pendingClean = false
+    private var claimPollJob: Job? = null
     private var child: Process? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -283,6 +299,7 @@ class WinRootRunner(private val context: Context) {
             serverToken = token,
             serverTokenExpires = prefs.getString(KEY_SERVER_TOKEN_EXPIRES, null),
             autoUpload = prefs.getBoolean(KEY_AUTO_UPLOAD, true),
+            autoRoute = prefs.getBoolean(KEY_AUTO_ROUTE, true),
             selinuxHide = prefs.getBoolean(KEY_SELINUX_HIDE, true),
             safeMode = prefs.getBoolean(KEY_SAFE_MODE, false),
             serverStatus = if (token.isNullOrBlank()) "未绑定" else "匹配中",
@@ -348,13 +365,19 @@ class WinRootRunner(private val context: Context) {
             state = state.copy(
                 serverStatus = "连接失败",
                 serverRoutes = emptyList(),
+                recommendedRoute = null,
                 serverRouteKey = null,
                 serverError = "网络不可用",
             )
         }
         if (shizuku.contains("已授权") && !state.running) {
-            scope.launch {
-                withContext(Dispatchers.IO) { checkRootInternal() }
+            // init 与 onResume 会连续触发 refresh；3 秒内只探测一次，避免日志重复。
+            val now = System.currentTimeMillis()
+            if (now - lastRootProbeAt > 3000L) {
+                lastRootProbeAt = now
+                scope.launch {
+                    withContext(Dispatchers.IO) { checkRootInternal() }
+                }
             }
         }
         if (!state.running && !state.serverToken.isNullOrBlank()) {
@@ -392,10 +415,6 @@ class WinRootRunner(private val context: Context) {
         }
     }
 
-    fun setInviteCode(code: String) {
-        state = state.copy(inviteCode = code.take(64))
-    }
-
     fun setAutoUpload(enabled: Boolean) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTO_UPLOAD, enabled).apply()
@@ -417,15 +436,77 @@ class WinRootRunner(private val context: Context) {
         append("[log] 安全模式 ${if (enabled) "开启" else "关闭"}")
     }
 
+    fun claimBinding() {
+        scope.launch {
+            state = state.copy(serverError = "")
+            append("[server] 正在获取绑定码…")
+            try {
+                val (code, expires) = withContext(Dispatchers.IO) {
+                    server.claimStart()
+                }
+                state = state.copy(claimCode = code)
+                append("[server] 绑定码：$code；在群里 @塔菲 直接发送这 6 位")
+                append("[server] 机器人处理后 App 会自动完成绑定，请保持 App 打开")
+                if (!expires.isNullOrBlank()) append("[server] 绑定码有效期至 $expires")
+                startClaimPolling(code)
+            } catch (t: Throwable) {
+                val reason = matchErrorText(t.message ?: t.toString())
+                state = state.copy(serverError = reason)
+                append("[server] 获取绑定码失败: $reason")
+            }
+        }
+    }
+
+    /** 获取绑定码后轮询：机器人在群里绑好，App 自动取码并兑换。 */
+    private fun startClaimPolling(claimCode: String) {
+        claimPollJob?.cancel()
+        claimPollJob = scope.launch {
+            val deadline = System.currentTimeMillis() + 10 * 60 * 1000L
+            while (isActive && System.currentTimeMillis() < deadline) {
+                delay(2_000)
+                if (state.claimCode != claimCode) return@launch
+                val status = try {
+                    withContext(Dispatchers.IO) { server.claimStatus(claimCode) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val message = t.message ?: ""
+                    if (message.contains("claim_expired") ||
+                        message.contains("claim_used") ||
+                        message.contains("claim_invalid")
+                    ) {
+                        append("[server] 绑定码已失效，请点「获取绑定码」重新获取")
+                        return@launch
+                    }
+                    continue
+                }
+                if (status.status == "bound") {
+                    val invite = status.inviteCode
+                    if (invite.isNullOrBlank()) {
+                        append("[server] 服务器返回的绑定结果缺少绑定凭证，请联系管理员")
+                        return@launch
+                    }
+                    state = state.copy(inviteCode = invite)
+                    append("[server] 机器人已完成绑定，正在自动完成绑定…")
+                    redeemInvite()
+                    return@launch
+                }
+            }
+            if (isActive && state.claimCode == claimCode) {
+                append("[server] 绑定码等待超时，请重新获取")
+            }
+        }
+    }
+
     fun redeemInvite() {
         val code = state.inviteCode.trim()
         if (code.isEmpty()) {
-            append("[server] 请先输入邀请码")
+            append("[server] 请先获取绑定码")
             return
         }
         scope.launch {
             state = state.copy(serverStatus = "绑定中", serverError = "")
-            append("[server] 正在兑换邀请码…")
+            append("[server] 正在完成绑定…")
             try {
                 val (token, expires) = withContext(Dispatchers.IO) {
                     server.redeem(code, server.appVersionCode())
@@ -442,8 +523,9 @@ class WinRootRunner(private val context: Context) {
                     serverStatus = "已绑定",
                     serverError = "",
                     inviteCode = "",
+                    claimCode = "",
                 )
-                append("[server] 邀请码兑换成功")
+                append("[server] 绑定成功")
                 refreshServer()
             } catch (t: Throwable) {
                 val message = t.message ?: t.toString()
@@ -459,7 +541,7 @@ class WinRootRunner(private val context: Context) {
                         state.updateMessage
                     },
                 )
-                append("[server] 兑换失败: $reason")
+                append("[server] 绑定失败: $reason")
             }
         }
     }
@@ -490,6 +572,12 @@ class WinRootRunner(private val context: Context) {
                 generic
             }
         return when {
+            lower.contains("claim_required") ->
+                "请先在 KLDA App 绑定页点「获取绑定码」，再在群里 @塔菲 直接发送这 6 位绑定码"
+            lower.contains("claim_invalid") || lower.contains("claim_expired") || lower.contains("claim_used") ->
+                "绑定码无效或已过期，请在 App 里重新获取"
+            lower.contains("invite_bound_to_other_device") ->
+                "绑定码已绑定其他设备；请在申请时的设备上操作，或重新获取绑定码"
             lower.contains("apk_hash_mismatch") ->
                 "当前 APK 未通过服务器白名单（版本过旧或不是官方包），请更新后再试$suffix"
             lower.contains("app_version_too_old") ->
@@ -501,16 +589,16 @@ class WinRootRunner(private val context: Context) {
             lower.contains("rate_limited") || http == 429 ->
                 "请求过于频繁，请稍后再试$suffix"
             lower.contains("invalid_invite") || lower.contains("invite_invalid") ->
-                "邀请码无效。请到群里 @塔菲 发「邀请码」重新领一张"
+                "绑定已失效。请在 App 点「获取绑定码」重新绑定"
             lower.contains("invite_expired") ->
-                "邀请码已过期。请到群里 @塔菲 发「邀请码」重新领一张"
+                "绑定已过期。请在 App 点「获取绑定码」重新绑定"
             lower.contains("invite_exhausted") || lower.contains("invite_used") ->
-                "这个码已被用过（换手机/恢复出厂后常见）。请到群里 @塔菲 发「换码」领一张新的"
+                "绑定已失效（换手机/恢复出厂后常见）。请在 App 点「获取绑定码」重新绑定"
             lower.contains("device_revoked") ->
-                "设备绑定已撤销。请到群里 @塔菲 发「换码」重新领一张"
+                "设备绑定已撤销。请在 App 点「获取绑定码」重新绑定"
             lower.contains("invalid_token") || lower.contains("unauthorized") ||
                 (lower.contains("token") && lower.contains("invalid")) ->
-                "设备绑定已失效。请到群里 @塔菲 发「换码」重新领一张"
+                "设备绑定已失效。请在 App 点「获取绑定码」重新绑定"
             lower.contains("no_route") || lower.contains("route_disabled") ||
                 lower.contains("disabled") ->
                 "这个内核的提权路线暂未开放"
@@ -519,7 +607,7 @@ class WinRootRunner(private val context: Context) {
                 lower.contains("gateway timeout") ->
                 maintenanceOr("服务器暂不可用$suffix（API 可能未启动或网关错误），请稍后再试")
             http == 426 -> "当前版本过旧，服务器拒绝服务，请更新"
-            http == 403 -> "服务器拒绝访问（可能邀请码、APK 哈希或设备绑定异常）$suffix"
+            http == 403 -> "服务器拒绝访问（可能绑定状态、APK 哈希或设备异常）$suffix"
             lower.contains("failed to connect") || lower.contains("connectexception") ||
                 lower.contains("timeout") || lower.contains("timed out") ||
                 lower.contains("unable to resolve host") ||
@@ -537,6 +625,7 @@ class WinRootRunner(private val context: Context) {
                 online = false,
                 serverStatus = "连接失败",
                 serverRoutes = emptyList(),
+                recommendedRoute = null,
                 serverRouteKey = null,
                 serverError = "网络不可用",
             )
@@ -552,6 +641,7 @@ class WinRootRunner(private val context: Context) {
                 online = true,
                 serverStatus = "未绑定",
                 serverRoutes = emptyList(),
+                recommendedRoute = null,
                 serverRouteKey = null,
             )
             return
@@ -571,13 +661,20 @@ class WinRootRunner(private val context: Context) {
                 }
                 serverMatch = match
                 val routes = match.routes.map { ServerRouteSummary(it.id, it.status) }
-                val desired = state.exploitRoute.takeIf { id -> routes.any { it.id == id } }
-                    ?: routes.first().id
+                val recommended = match.recommended
+                val desired = when {
+                    state.autoRoute -> autoPreferredRoute(routes, recommended)
+                        ?: state.exploitRoute.takeIf { id -> routes.any { it.id == id } }
+                        ?: routes.first().id
+                    routes.any { it.id == state.exploitRoute } -> state.exploitRoute
+                    else -> routes.first().id
+                }
                 val next = state.copy(
                     online = true,
                     serverStatus = "已连接",
                     serverKernel = match.device.ifBlank { match.release },
                     serverRoutes = routes,
+                    recommendedRoute = recommended,
                     serverError = "",
                     exploitRoute = desired,
                     serverRouteKey = routeKeyFor(match.release),
@@ -589,6 +686,12 @@ class WinRootRunner(private val context: Context) {
                 )
                 append("[server] 匹配 ${match.device.ifBlank { match.release }} · " +
                     match.routes.joinToString("、") { "${it.id}(${routeStatusLabel(it.status)})" })
+                if (state.autoRoute) {
+                    val note = if (recommended != null && recommended != desired) {
+                        "（服务器推荐 $recommended）"
+                    } else ""
+                    append("[server] 自动选择路线：$desired$note")
+                }
             } catch (t: Throwable) {
                 serverMatch = null
                 val message = t.message ?: t.toString()
@@ -598,6 +701,7 @@ class WinRootRunner(private val context: Context) {
                     online = isNetworkAvailable(),
                     serverStatus = "连接失败",
                     serverRoutes = emptyList(),
+                    recommendedRoute = null,
                     serverRouteKey = null,
                     serverError = reason,
                     updateRequired = tooOld || state.updateRequired,
@@ -638,6 +742,7 @@ class WinRootRunner(private val context: Context) {
                     val next = state.copy(
                         serverStatus = "连接失败",
                         serverRoutes = emptyList(),
+                        recommendedRoute = null,
                         serverRouteKey = null,
                         serverError = "网络不可用",
                     )
@@ -696,6 +801,7 @@ class WinRootRunner(private val context: Context) {
             serverStatus = "未绑定",
             serverKernel = "",
             serverRoutes = emptyList(),
+            recommendedRoute = null,
             serverRouteKey = null,
             serverError = "",
         )
@@ -847,7 +953,25 @@ class WinRootRunner(private val context: Context) {
                     if (!stage.mkdirs() && !stage.isDirectory) {
                         throw IllegalStateException("无法创建 staging 目录")
                     }
-                    val assets = serverRoute.payload.getJSONObject("assets")
+                    // 运行票据 TTL 1 小时，且设备重绑会让旧票失效；下载前重新
+                    // 匹配一次。注意 manifest 里的 sha256/size 是“用该次匹配票据
+                    // 加密后的密文”，所以新票必须配新 manifest：整体换用新匹配，
+                    // 匹配失败才回退到旧匹配（旧票+旧 manifest 仍然自洽）。
+                    val refreshed = runCatching {
+                        server.match(
+                            token,
+                            System.getProperty("os.version") ?: "",
+                            Build.FINGERPRINT ?: "",
+                            server.appVersionCode(),
+                        )
+                    }.getOrNull()
+                    if (refreshed != null) serverMatch = refreshed
+                    val activeMatch = refreshed ?: match
+                    val activeRoute = activeMatch.routes.firstOrNull { it.id == state.exploitRoute }
+                        ?: serverRoute
+                    val activeKitRef = activeRoute.payload.optJSONObject("assets")
+                        ?.optJSONObject("kit") ?: kitRef
+                    val assets = activeRoute.payload.getJSONObject("assets")
                     // 服务器签发的资产只在本次运行内落地，运行结束即删除，
                     // 不保留可复用的明文缓存。
                     runAssetsDir.deleteRecursively()
@@ -863,7 +987,7 @@ class WinRootRunner(private val context: Context) {
                         val cacheKey = plainSha ?: sha
                         return server.downloadAsset(
                             token, url, File(runAssetsDir, cacheKey), sha, size,
-                            plainSha, plainSize, enc, match.ticket,
+                            plainSha, plainSize, enc, activeMatch.ticket,
                         )
                     }
                     // 引擎与配套脚本由服务器下发（App 不再内置），解压到对应
@@ -877,9 +1001,9 @@ class WinRootRunner(private val context: Context) {
                         unzipTo(fetchAsset(ref), dest)
                     }
                     val script: String
-                    if (kitRef != null) {
+                    if (activeKitRef != null) {
                         append("[stage] 外置套件：下载 kit…")
-                        val kitZip = fetchAsset(kitRef)
+                        val kitZip = fetchAsset(activeKitRef)
                         val kitDir = File(stage, "kit")
                         kitDir.mkdirs()
                         unzipTo(kitZip, kitDir)
@@ -912,6 +1036,15 @@ class WinRootRunner(private val context: Context) {
                     append("[stage] 下载服务器资产…")
                     val branch = managerBranch(selectedPkg)
                     append("[stage] manager=$selectedPkg branch=$branch")
+                    // GT g08de 的 99491 在 SukiSU Nova 下会 KSU_SYSCALL_BROKEN；
+                    // 官方 KernelSU 已验证可用。这里提前拒绝，避免白跑一轮。
+                    if (state.exploitRoute == "CVE-2026-99491" &&
+                        state.kernel.contains("g08de1e2b38ba") &&
+                        selectedPkg == "com.sukisu.nova") {
+                        throw IllegalStateException(
+                            "荣耀 GT（g08de）上 SukiSU Nova 与 99491 不兼容，请改用官方 KernelSU"
+                        )
+                    }
 
                     val profileRef = assets.getJSONObject("profile")
                     val symsRef = assets.getJSONObject("syms")
@@ -973,6 +1106,51 @@ class WinRootRunner(private val context: Context) {
                             state.selinuxHide,
                             state.safeMode,
                         )
+                    } else if (state.exploitRoute == "CVE-2026-99235") {
+                        val d99235 = File(stage, "99235")
+                        if (!d99235.mkdirs() && !d99235.isDirectory) {
+                            throw IllegalStateException("无法创建 99235 staging 目录")
+                        }
+                        stageEngine(d99235)
+                        profileFile.copyTo(File(d99235, "99235.profile"), overwrite = true)
+                        symsFile.copyTo(File(d99235, "99235-syms.txt"), overwrite = true)
+                        koFile.copyTo(File(d99235, "manager.ko"), overwrite = true)
+                        ksudFile.copyTo(File(d99235, "ksud"), overwrite = true)
+                        append("[stage] 99235 profile=99235.profile manager=$selectedPkg")
+                        script = buildScript99235(stage, state.kernel)
+                    } else if (state.exploitRoute == "CVE-2026-99490") {
+                        val d99490 = File(stage, "99490")
+                        if (!d99490.mkdirs() && !d99490.isDirectory) {
+                            throw IllegalStateException("无法创建 99490 staging 目录")
+                        }
+                        stageEngine(d99490)
+                        if (File(d99490, "exp99490").isFile) {
+                            append("[stage] 99490 g160 AVC 页写引擎 manager=$selectedPkg")
+                            script = buildScript99490G160(stage, selectedPkg)
+                        } else if (File(d99490, "hb99490-payload.txt").isFile &&
+                                   File(d99490, "run-99490.sh").isFile &&
+                                   File(d99490, "cve99490").isFile) {
+                            profileFile.copyTo(File(d99490, "99490.profile"), overwrite = true)
+                            symsFile.copyTo(File(d99490, "99490-syms.txt"), overwrite = true)
+                            koFile.copyTo(File(d99490, "manager.ko"), overwrite = true)
+                            ksudFile.copyTo(File(d99490, "ksud"), overwrite = true)
+                            append("[stage] 99490 g554 AVC 页写引擎 manager=$selectedPkg")
+                            script = buildScript99490G554(
+                                stage,
+                                state.kernel,
+                                selectedPkg,
+                                selectedManager?.certSize ?: 0,
+                                selectedManager?.certHash ?: "",
+                                state.selinuxHide,
+                            )
+                        } else {
+                            profileFile.copyTo(File(d99490, "99490.profile"), overwrite = true)
+                            symsFile.copyTo(File(d99490, "99490-syms.txt"), overwrite = true)
+                            koFile.copyTo(File(d99490, "manager.ko"), overwrite = true)
+                            ksudFile.copyTo(File(d99490, "ksud"), overwrite = true)
+                            append("[stage] 99490 profile=99490.profile manager=$selectedPkg")
+                            script = buildScript99490(stage, state.kernel)
+                        }
                     } else if (state.exploitRoute == "CVE-2026-98260") {
                         val d98260 = File(stage, "98260")
                         if (!d98260.mkdirs() && !d98260.isDirectory) {
@@ -1016,19 +1194,33 @@ class WinRootRunner(private val context: Context) {
                     }
                     }
                     append("[run] 引擎启动")
-                    val process = newShizukuProcess(arrayOf("sh", "-c", script))
+                    // 上一次失败/中断可能留下引擎子进程或 uhid fd，后续 run 的
+                    // 锚点会选中旧节点读不到事件；按 comm 精确清理后再启动。
+                    val prelude = "pkill -9 -x exp99491 cve99490 cve99233 cve99235 " +
+                        "cve53361 exp53361 magicroot 2>/dev/null || true; sleep 0.5\n" +
+                        "if [ -e /sys/module/kernelsu_lkm ] || [ -e /sys/module/kernelsu ]; then\n" +
+                        "  echo '[precheck] 当前 boot 已加载 kernelsu 模块；请重启手机后再跑'\n" +
+                        "  exit 9\n" +
+                        "fi\n"
+                    val process = newShizukuProcess(arrayOf("sh", "-c", prelude + script))
                     child = process
                     var managerRegistered = false
                     var managerFailed = false
                     var engineSawRoot = false
                     var safeModeHandledByEngine = false
                     var syscallBroken = false
+                    var ksuHardFail = false
+                    var engineLeakFailed = false
                     var parkedMarked = false
+                    var runTempDir: String? = null
                     BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
                             val text = line!!
                             append("[OUT] $text")
+                            if (text.startsWith("WRAP dir=")) {
+                                runTempDir = text.removePrefix("WRAP dir=").trim()
+                            }
                             if (!parkedMarked &&
                                 (text.contains("PARKED=1") || text.contains("parked_zombie"))) {
                                 parkedMarked = true
@@ -1046,6 +1238,9 @@ class WinRootRunner(private val context: Context) {
                                 text.contains("HB99233_MANAGER_ADD=ok") ||
                                 text.contains("HB99233_SU=ok") ||
                                 text.contains("HB99233_POST_DONE=1") ||
+                                text.contains("HB_MANAGER=ok") ||
+                                text.contains("AVC_LOAD loaded=true") ||
+                                text.contains("HB99490_DONE=1") ||
                                 text.contains("KIT_ROOTED") ||
                                 text.contains("KSU_LOAD=OK") ||
                                 text.contains("KIT_DONE")) {
@@ -1055,13 +1250,32 @@ class WinRootRunner(private val context: Context) {
                                 text.contains("uid=0(root)")) {
                                 engineSawRoot = true
                             }
-                            if (text.contains("HB53361_MANAGER=uncertain") ||
-                                text.contains("HB53361_MANAGER=fail") ||
-                                text.contains("[!] ksu: manager registration failed")) {
+                            // HB53361_MANAGER=uncertain 表示 manager add 已 rc=0 且 list 能查到，
+                            // 只是 dmesg 里没抓到 "Crowning manager:" 行；管理器实际可用，
+                            // 不能算失败（否则会误导用户去换管理器）。
+                            if (text.contains("HB53361_MANAGER=fail") ||
+                                text.contains("HB_MANAGER=fail") ||
+                                text.contains("manager_module_mismatch") ||
+                                text.contains("manager_lib_not_found") ||
+                                text.contains("[!] ksu: manager registration failed") ||
+                                text.contains("manager crown rc=-1") ||
+                                text.contains("[!] ksu: manager crown failed")) {
                                 managerFailed = true
                             }
                             if (text.contains("KSU_SYSCALL_BROKEN=1")) {
                                 syscallBroken = true
+                                ksuHardFail = true
+                            }
+                            if (text.contains("KSU_DONE rc=-1")) {
+                                ksuHardFail = true
+                            }
+                            if (text.contains("KASLR leak failed") ||
+                                text.contains("no evdev node for anchor") ||
+                                text.contains("no event for report") ||
+                                text.contains("leakprof anchor failed") ||
+                                text.contains("uhid anchor leak failed") ||
+                                text.contains("no MSC_SERIAL")) {
+                                engineLeakFailed = true
                             }
                             if (text.contains("HB53361_SAFE_MODE=") ||
                                 text.contains("HB99233_SAFE_MODE=")) {
@@ -1071,16 +1285,31 @@ class WinRootRunner(private val context: Context) {
                     }
                     val rc = process.waitFor()
                     append("[run] exit=$rc")
+                    // 引擎明确报错（syscall 钩子损坏或 KSU_DONE rc=-1）时，
+                    // 即使输出里出现过 u:r:ksu:s0 也不能算 root。
+                    if (ksuHardFail) engineSawRoot = false
                     if (syscallBroken) {
-                        append("[run] 内核 syscall 钩子异常，已尝试卸载模块；请重启手机后再跑")
+                        append("[run] 内核 syscall 钩子异常，已尝试卸载模块；请重启手机后再跑" +
+                            if (state.managerPkg == "com.sukisu.nova") {
+                                "；SukiSU Nova 在此内核上可能不兼容，可改用官方 KernelSU"
+                            } else "")
                         withContext(Dispatchers.Main) {
                             state = state.copy(root = "钩子异常", suggestReboot = true)
                         }
                         toast("内核钩子异常，请重启后再试")
                     } else {
-                    val rooted = checkRootInternal(managerRegistered, engineSawRoot)
+                    // 引擎在泄漏阶段就失败时不会加载任何模块；此时后置
+                    // ksud debug su 若成功，只可能是上一轮遗留的模块，不能算本轮 root。
+                    val leakFailedPreWrite = engineLeakFailed && !engineSawRoot && rc != 0
+                    if (leakFailedPreWrite) {
+                        append("[run] 引擎在泄漏阶段失败，本轮未加载模块；不计 root")
+                    }
+                    val rooted = checkRootInternal(managerRegistered, engineSawRoot) && !leakFailedPreWrite
                     if (rooted) {
-                        applySelinuxHide(state.selinuxHide)
+                        val postKsud = if (state.exploitRoute == "CVE-2026-99490") {
+                            restoreEnforcingAfterRun(runTempDir)
+                        } else null
+                        applySelinuxHide(state.selinuxHide, postKsud)
                         if (!safeModeHandledByEngine) {
                             applySafeMode(state.safeMode)
                         } else if (state.safeMode) {
@@ -1151,10 +1380,33 @@ class WinRootRunner(private val context: Context) {
         }
     }
 
+    /** 53361 的 chain2 失败会打几百行 attempt；上传前按 10:1 采样，保留所有
+     *  summary/FAIL/关键标记，减少传输量但不丢诊断信息。 */
+    private fun compactLogLines(lines: List<String>): List<String> {
+        val out = ArrayList<String>(lines.size)
+        var attemptSeen = 0
+        for (line in lines) {
+            val t = line.trim()
+            if (t.contains("[chain2] attempt ") || t.contains("[chain2] safe gate ") ||
+                t.contains("[chain2] safe layout ") || t.contains("[chain2] live OOB probe ") ||
+                t.contains("[chain2] purge watch ") || t.contains("[chain2] MSG_OOB ")) {
+                attemptSeen++
+                if (attemptSeen % 10 == 1) out.add(line)
+                continue
+            }
+            if (t.contains("summary") || t.contains("FAIL") || t.contains("HB53361_") ||
+                t.contains("[key]") || t.contains("[run]") || t.contains("[root]")) {
+                attemptSeen = 0
+            }
+            out.add(line)
+        }
+        return out
+    }
+
     private fun uploadRunLog() {
         if (!state.autoUpload) return
         val token = state.serverToken ?: return
-        val text = state.logs.joinToString("\n")
+        val text = compactLogLines(state.logs).joinToString("\n")
         if (text.isBlank() || state.logs.size < 2) return
         val kernel = state.kernel
         val route = state.exploitRoute
@@ -1187,7 +1439,7 @@ class WinRootRunner(private val context: Context) {
         } catch (_: Throwable) {
         }
         releaseWakeLock()
-        append("[run] 已请求停止；如无 root 变更可重启后重试")
+        append("[run] 用户已停止；如无 root 变更可重启后重试")
         state = state.copy(running = false, starting = true)
     }
 
@@ -1223,11 +1475,13 @@ class WinRootRunner(private val context: Context) {
         }
         return try {
             val cmd = "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
-                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/ksud99490; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/winroot/ksud; " +
                 "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
                 "if [ -x \"\$K\" ]; then " +
                 "printf 'id; getenforce; exit\\n' | \"\$K\" debug su 2>&1; " +
-                "else su -c 'id; getenforce' 2>&1; fi"
+                "elif command -v su >/dev/null 2>&1; then su -c 'id; getenforce' 2>&1; " +
+                "else getenforce 2>&1; echo \"ctx=$(cat /proc/self/attr/current 2>/dev/null)\"; fi"
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val text = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
             process.waitFor()
@@ -1265,10 +1519,49 @@ class WinRootRunner(private val context: Context) {
         }
     }
 
-    private fun applySelinuxHide(enabled: Boolean) {
+    /** 99490 的 SELinux 阶段会打开 permissive；跑后用仍在的 ksud 恢复 Enforcing。 */
+    private fun restoreEnforcingAfterRun(tempDir: String?): File? {
+        val candidates = buildList {
+            tempDir?.let { add(File(it, "ksud")) }
+            add(File("/data/local/tmp/ksud99490"))
+            add(File("/data/local/tmp/klda-ksud"))
+            add(File("/data/local/tmp/winroot/ksud"))
+            add(File("/data/adb/ksud"))
+        }
+        val ksud = candidates.firstOrNull { it.isFile }
+        if (ksud == null) {
+            append("[selinux] 找不到可用 ksud，跳过跑后 Enforcing 恢复")
+            return null
+        }
+        return try {
+            val path = ksud.absolutePath.replace("'", "'\\''")
+            val cmd = "K='$path'; [ -x \"\$K\" ] || chmod 755 \"\$K\" 2>/dev/null; " +
+                "printf 'getenforce; setenforce 1; getenforce; exit\\n' | \"\$K\" debug su 2>&1"
+            val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
+            val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
+            process.waitFor()
+            val lines = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val tail = lines.takeLast(2).joinToString(" → ").ifEmpty { "无输出" }
+            append("[selinux] 跑后状态: $tail")
+            if (lines.lastOrNull()?.contains("Enforcing") != true) {
+                append("[selinux] 未能恢复 Enforcing；建议重启后再试")
+            }
+            ksud
+        } catch (t: Throwable) {
+            append("[selinux] 跑后 Enforcing 恢复异常: $t")
+            ksud
+        }
+    }
+
+    private fun applySelinuxHide(enabled: Boolean, ksudHint: File? = null) {
         val value = if (enabled) "1" else "0"
-        val cmd = "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
-                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
+        val head = if (ksudHint != null) {
+            "K='${ksudHint.absolutePath.replace("'", "'\\''")}'; [ -x \"\$K\" ] || K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; "
+        } else {
+            "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; "
+        }
+        val cmd = head +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/ksud99490; " +
                 "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
                 "if [ -x \"\$K\" ]; then " +
                 "printf '%s\\nexit\\n' \"\$K feature set selinux_hide $value\" | \"\$K\" debug su 2>&1; " +
@@ -1569,6 +1862,9 @@ class WinRootRunner(private val context: Context) {
                   echo CLEAN_OK
                 else
                   echo CLEAN_PARTIAL=${'$'}left
+                  ls -A /data/local/tmp 2>/dev/null | head -5 | while read -r n; do
+                    echo "CLEAN_LEFT=${'$'}n"
+                  done
                 fi
             """.trimIndent()
             val process = newShizukuProcess(arrayOf("sh", "-c", script))
@@ -1585,7 +1881,10 @@ class WinRootRunner(private val context: Context) {
                 CleanResult.Ok
             } else {
                 val left = Regex("CLEAN_PARTIAL=(\\d+)").find(out)?.groupValues?.get(1) ?: "?"
-                append("[clean] 清空 /data/local/tmp 未完成，剩余 $left 项（可能无权限）")
+                val names = Regex("(?m)^CLEAN_LEFT=(.+)$").findAll(out)
+                    .map { it.groupValues[1] }.toList()
+                val extra = if (names.isEmpty()) "" else "：${names.joinToString("、")}"
+                append("[clean] 清空 /data/local/tmp 未完成，剩余 $left 项$extra（可能无权限）")
                 CleanResult.Failed("剩余 $left 项未删除")
             }
         } catch (t: Throwable) {
@@ -1675,13 +1974,53 @@ class WinRootRunner(private val context: Context) {
             append("[route] 服务器未开放 $route，不能选择")
             return
         }
-        val next = state.copy(exploitRoute = route)
+        val next = state.copy(exploitRoute = route, autoRoute = false)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_ROUTE, false).apply()
         state = next.copy(
             managerHint = managerMismatchHint(
                 next.route, next.managerPkg, next.managerOptions, route,
             ),
         )
-        append("[route] 选择提权路线：$route")
+        append("[route] 手动选择提权路线：$route（已关闭自动选择）")
+    }
+
+    /** 自动选择优先 99491；没有该路线时才跟服务器推荐，再退回保留当前路线。 */
+    private fun autoPreferredRoute(
+        routes: List<ServerRouteSummary>,
+        recommended: String?,
+    ): String? {
+        if (routes.any { it.id == "CVE-2026-99491" && it.status != "disabled" }) {
+            return "CVE-2026-99491"
+        }
+        return recommended?.takeIf { id ->
+            routes.any { it.id == id && it.status != "disabled" }
+        }
+    }
+
+    fun setAutoRoute(enabled: Boolean) {
+        if (state.autoRoute == enabled) return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
+        var next = state.copy(autoRoute = enabled)
+        val recommended = state.recommendedRoute
+        val preferred = if (enabled) autoPreferredRoute(state.serverRoutes, recommended) else null
+        if (enabled && preferred != null) {
+            next = next.copy(exploitRoute = preferred)
+            val note = if (recommended != null && recommended != preferred) {
+                "（服务器推荐 $recommended）"
+            } else ""
+            append("[route] 自动选择已开启：$preferred$note")
+        } else if (enabled) {
+            append("[route] 自动选择已开启（服务器暂无推荐，保留 ${state.exploitRoute}）")
+        } else {
+            append("[route] 自动选择已关闭，保留 ${state.exploitRoute}")
+        }
+        state = next.copy(
+            managerHint = managerMismatchHint(
+                next.route, next.managerPkg, next.managerOptions, next.exploitRoute,
+            ),
+        )
     }
 
     fun openManager() {
@@ -1876,6 +2215,11 @@ class WinRootRunner(private val context: Context) {
                 "else\n" +
                 "  cp -f \"\$S/exp99491\" \"\$S/ksud\" \"\$S/profile\" \"\$S/syms\" \"\$S/ksu.ko\" \"\$D\"/\n" +
                 "fi\n" +
+                "if [ -r \"\$S/magicroot\" ] && [ -r \"\$S/libmagicroot.so\" ]; then\n" +
+                "  cp -f \"\$S/magicroot\" \"\$S/libmagicroot.so\" \"\$D\"/\n" +
+                "  chmod 755 \"\$D/magicroot\" 2>/dev/null || true\n" +
+                "  chmod 644 \"\$D/libmagicroot.so\" 2>/dev/null || true\n" +
+                "fi\n" +
                 "if [ -r \"\$S/manager_crown.sh\" ]; then\n" +
                 "  cp -f \"\$S/manager_crown.sh\" \"\$D/manager_crown.sh\"\n" +
                 "else\n" +
@@ -1903,7 +2247,33 @@ class WinRootRunner(private val context: Context) {
                 "export SELINUX_HIDE='${if (selinuxHide) 1 else 0}'\n" +
                 "export SAFE_MODE='${if (safeMode) 1 else 0}'\n" +
                 "cd \"\$D\"\n" +
-                "exec ./exp99491 --profile \"\$D/profile\" --syms \"\$D/syms\"\n"
+                "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud\" debug su 2>/dev/null | head -1) || true\n" +
+                "case \"\$PRE\" in\n" +
+                "  *uid=0*) echo '[precheck] 当前 boot 已有 root（KernelSU 模块已加载）；请重启手机后再跑，否则本轮会失败或误报'; exit 9;;\n" +
+                "esac\n" +
+                "OUT=\"\$D/run.out\"\n" +
+                ": > \"\$OUT\"\n" +
+                "run_engine() {\n" +
+                "  rm -f \"\$D/run.rc\"\n" +
+                "  ( set +e; ./exp99491 --profile \"\$D/profile\" --syms \"\$D/syms\" \"\$@\"; echo \$? > \"\$D/run.rc\" ) 2>&1 | tee -a \"\$OUT\"\n" +
+                "}\n" +
+                "run_engine || true\n" +
+                "RC=\$(cat \"\$D/run.rc\" 2>/dev/null || echo 1)\n" +
+                "if [ \"\$RC\" -ne 0 ] && grep -qE 'KASLR leak failed|no evdev node for anchor|no MSC_SERIAL' \"\$OUT\" && ! grep -qE '\\[\\+\\] worker\\.func|\\[ksu\\]|finit_module' \"\$OUT\"; then\n" +
+                "  echo '[retry] 锚点读取失败（未发生内核写），2 秒后整轮重试一次'\n" +
+                "  sleep 2\n" +
+                "  run_engine || true\n" +
+                "  RC=\$(cat \"\$D/run.rc\" 2>/dev/null || echo 1)\n" +
+                "fi\n" +
+                "if [ \"\$RC\" -ne 0 ] && grep -qE 'KASLR leak failed|no evdev node for anchor|no MSC_SERIAL' \"\$OUT\" && ! grep -qE '\\[\\+\\] worker\\.func|\\[ksu\\]|finit_module' \"\$OUT\" && [ -x \"\$D/magicroot\" ] && [ -f \"\$D/libmagicroot.so\" ]; then\n" +
+                "  SLIDE=\$(CVE_SO=\"\$D/libmagicroot.so\" \"\$D/magicroot\" slide 2>/dev/null | sed -n 's/^SLIDE=//p' | tail -1)\n" +
+                "  if [ -n \"\$SLIDE\" ]; then\n" +
+                "    echo \"[retry2] 锚点泄漏失败，改用 magicroot slide=\$SLIDE 重跑一次\"\n" +
+                "    run_engine --slide \"\$SLIDE\" || true\n" +
+                "    RC=\$(cat \"\$D/run.rc\" 2>/dev/null || echo 1)\n" +
+                "  fi\n" +
+                "fi\n" +
+                "exit \"\$RC\"\n"
     }
 
     private fun buildScript98260(stage: File, release: String): String {
@@ -1927,6 +2297,161 @@ class WinRootRunner(private val context: Context) {
                 "\"\$D/ko-syms-\$R.txt\" \"\$D/98260.profile\"\n" +
                 "cd \"\$D\"\n" +
                 "exec sh \"\$D/run-klda.sh\"\n"
+    }
+
+    private fun buildScript99235(stage: File, release: String): String {
+        val ext = stage.absolutePath.replace("'", "'\\''")
+        val rel = release.replace("'", "").replace("\n", "")
+        return "set +e\n" +
+                "D=\$(mktemp -d /data/local/tmp/winroot-99235.XXXXXX 2>/dev/null)\n" +
+                "if [ -z \"\$D\" ] || [ ! -d \"\$D\" ]; then\n" +
+                "  D=/data/local/tmp/winroot-99235-\$\$\n" +
+                "  rm -rf \"\$D\" 2>/dev/null || true\n" +
+                "  mkdir -p \"\$D\" || { echo \"WRAP_FAIL=mkdir:\$D\"; exit 1; }\n" +
+                "fi\n" +
+                "echo \"WRAP dir=\$D\"\n" +
+                "S='$ext/99235'\n" +
+                "R='$rel'\n" +
+                "echo \"WRAP stage=\$S\"\n" +
+                "for f in cve99235 magicroot libmagicroot.so ko_patch run-99235.sh 99235.profile 99235-syms.txt manager.ko ksud; do\n" +
+                "  [ -f \"\$S/\$f\" ] || echo \"WRAP_MISSING=\$f\"\n" +
+                "done\n" +
+                "cp -f \"\$S/cve99235\" \"\$S/magicroot\" \"\$S/libmagicroot.so\" " +
+                "\"\$S/ko_patch\" \"\$S/run-99235.sh\" \"\$D\"/ || echo 'WRAP_CP_ENGINE=1'\n" +
+                "cp -f \"\$S/99235.profile\" \"\$D/99235.profile\" || echo 'WRAP_CP_PROFILE=1'\n" +
+                "cp -f \"\$S/99235-syms.txt\" \"\$D/99235-syms.txt\" || echo 'WRAP_CP_SYMS=1'\n" +
+                "cp -f \"\$S/manager.ko\" \"\$D/manager.ko\" || echo 'WRAP_CP_KO=1'\n" +
+                "cp -f \"\$S/ksud\" \"\$D/ksud\" || echo 'WRAP_CP_KSUD=1'\n" +
+                "echo 'WRAP_CP_DONE'\n" +
+                "chmod 755 \"\$D/cve99235\" \"\$D/magicroot\" \"\$D/ko_patch\" " +
+                "\"\$D/run-99235.sh\" \"\$D/ksud\" || echo 'WRAP_CHMOD755=1'\n" +
+                "chmod 644 \"\$D/libmagicroot.so\" \"\$D/99235.profile\" " +
+                "\"\$D/99235-syms.txt\" \"\$D/manager.ko\" || echo 'WRAP_CHMOD644=1'\n" +
+                "echo 'WRAP_CHMOD_DONE'\n" +
+                "cd \"\$D\" || { echo 'WRAP_FAIL=cd'; exit 1; }\n" +
+                "export CVE_KREL='$rel'\n" +
+                "export CVE99235_PROFILE=\"\$D/99235.profile\"\n" +
+                "export CVE99235_SYMS=\"\$D/99235-syms.txt\"\n" +
+                "export CVE99235_KO_IN=\"\$D/manager.ko\"\n" +
+                "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud\" debug su 2>/dev/null | head -1) || true\n" +
+                "case \"\$PRE\" in\n" +
+                "  *uid=0*) echo '[precheck] 当前 boot 已有 root（KernelSU 模块已加载）；请重启手机后再跑，否则本轮会失败或误报'; exit 9;;\n" +
+                "esac\n" +
+                "echo 'WRAP_EXEC'\n" +
+                "exec sh \"\$D/run-99235.sh\"\n"
+    }
+
+    private fun buildScript99490(stage: File, release: String): String {
+        val ext = stage.absolutePath.replace("'", "'\\''")
+        val rel = release.replace("'", "").replace("\n", "")
+        return "set +e\n" +
+                "D=\$(mktemp -d /data/local/tmp/winroot-99490.XXXXXX 2>/dev/null)\n" +
+                "if [ -z \"\$D\" ] || [ ! -d \"\$D\" ]; then\n" +
+                "  D=/data/local/tmp/winroot-99490-\$\$\n" +
+                "  rm -rf \"\$D\" 2>/dev/null || true\n" +
+                "  mkdir -p \"\$D\" || { echo \"WRAP_FAIL=mkdir:\$D\"; exit 1; }\n" +
+                "fi\n" +
+                "echo \"WRAP dir=\$D\"\n" +
+                "S='$ext/99490'\n" +
+                "R='$rel'\n" +
+                "echo \"WRAP stage=\$S\"\n" +
+                "for f in cve99490 ko_patch run-99490.sh 99490.profile 99490-syms.txt manager.ko ksud; do\n" +
+                "  [ -f \"\$S/\$f\" ] || echo \"WRAP_MISSING=\$f\"\n" +
+                "done\n" +
+                "cp -f \"\$S/cve99490\" \"\$S/ko_patch\" \"\$S/run-99490.sh\" \"\$D\"/ || echo 'WRAP_CP_ENGINE=1'\n" +
+                "cp -f \"\$S/99490.profile\" \"\$D/99490.profile\" || echo 'WRAP_CP_PROFILE=1'\n" +
+                "cp -f \"\$S/99490-syms.txt\" \"\$D/99490-syms.txt\" || echo 'WRAP_CP_SYMS=1'\n" +
+                "cp -f \"\$S/manager.ko\" \"\$D/manager.ko\" || echo 'WRAP_CP_KO=1'\n" +
+                "cp -f \"\$S/ksud\" \"\$D/ksud\" || echo 'WRAP_CP_KSUD=1'\n" +
+                "echo 'WRAP_CP_DONE'\n" +
+                "chmod 755 \"\$D/cve99490\" \"\$D/ko_patch\" \"\$D/run-99490.sh\" \"\$D/ksud\" || echo 'WRAP_CHMOD755=1'\n" +
+                "chmod 644 \"\$D/99490.profile\" \"\$D/99490-syms.txt\" \"\$D/manager.ko\" || echo 'WRAP_CHMOD644=1'\n" +
+                "echo 'WRAP_CHMOD_DONE'\n" +
+                "cd \"\$D\" || { echo 'WRAP_FAIL=cd'; exit 1; }\n" +
+                "export CVE_KREL='$rel'\n" +
+                "export CVE99490_PROFILE=\"\$D/99490.profile\"\n" +
+                "export CVE99490_SYMS=\"\$D/99490-syms.txt\"\n" +
+                "export CVE99490_KO_IN=\"\$D/manager.ko\"\n" +
+                "echo 'WRAP_EXEC'\n" +
+                "exec sh \"\$D/run-99490.sh\"\n"
+    }
+
+    /** g160 专用：AVC 节点写 + init libbase 页缓存钩子，管理器 KO/ksud 由 run99490.sh 从管理器 APK 提取。 */
+    private fun buildScript99490G160(stage: File, managerPkg: String): String {
+        val ext = stage.absolutePath.replace("'", "'\\''")
+        val pkg = managerPkg.replace("'", "").replace("\n", "")
+        return "set +e\n" +
+                "D=\$(mktemp -d /data/local/tmp/winroot-99490g.XXXXXX 2>/dev/null)\n" +
+                "if [ -z \"\$D\" ] || [ ! -d \"\$D\" ]; then\n" +
+                "  D=/data/local/tmp/winroot-99490g-\$\$\n" +
+                "  rm -rf \"\$D\" 2>/dev/null || true\n" +
+                "  mkdir -p \"\$D\" || { echo \"WRAP_FAIL=mkdir:\$D\"; exit 1; }\n" +
+                "fi\n" +
+                "echo \"WRAP dir=\$D\"\n" +
+                "S='$ext/99490'\n" +
+                "echo \"WRAP stage=\$S\"\n" +
+                "for f in exp99490 exp99490.profile hb99490-ko_patch hb99490-syms.txt hb99490-payload.txt hb99490-post.sh run99490.sh; do\n" +
+                "  [ -f \"\$S/\$f\" ] || echo \"WRAP_MISSING=\$f\"\n" +
+                "done\n" +
+                "cp -f \"\$S/\"* \"\$D\"/ || echo 'WRAP_CP=1'\n" +
+                "chmod 755 \"\$D/exp99490\" \"\$D/hb99490-ko_patch\" \"\$D/run99490.sh\" \"\$D/hb99490-post.sh\" 2>/dev/null || echo 'WRAP_CHMOD755=1'\n" +
+                "chmod 644 \"\$D/exp99490.profile\" \"\$D/hb99490-syms.txt\" \"\$D/hb99490-payload.txt\" 2>/dev/null || echo 'WRAP_CHMOD644=1'\n" +
+                "cd \"\$D\" || { echo 'WRAP_FAIL=cd'; exit 1; }\n" +
+                "export CVE99491_MANAGER='$pkg'\n" +
+                "echo 'WRAP_EXEC'\n" +
+                "exec sh \"\$D/run99490.sh\"\n"
+    }
+
+    /** g554 专用：AVC 阈值预置 + init libbase 页缓存钩子 + 管理器 post。 */
+    private fun buildScript99490G554(
+        stage: File,
+        release: String,
+        managerPkg: String,
+        certSize: Int,
+        certHash: String,
+        selinuxHide: Boolean,
+    ): String {
+        val ext = stage.absolutePath.replace("'", "'\\''")
+        val rel = release.replace("'", "").replace("\n", "")
+        val pkg = managerPkg.replace("'", "").replace("\n", "")
+        val hash = certHash.replace("'", "").replace("\n", "")
+        val hide = if (selinuxHide) "1" else "0"
+        return "set +e\n" +
+                "D=\$(mktemp -d /data/local/tmp/winroot-99490g554.XXXXXX 2>/dev/null)\n" +
+                "if [ -z \"\$D\" ] || [ ! -d \"\$D\" ]; then\n" +
+                "  D=/data/local/tmp/winroot-99490g554-\$\$\n" +
+                "  rm -rf \"\$D\" 2>/dev/null || true\n" +
+                "  mkdir -p \"\$D\" || { echo \"WRAP_FAIL=mkdir:\$D\"; exit 1; }\n" +
+                "fi\n" +
+                "echo \"WRAP dir=\$D\"\n" +
+                "S='$ext/99490'\n" +
+                "R='$rel'\n" +
+                "echo \"WRAP stage=\$S\"\n" +
+                "for f in cve99490 ko_patch run-99490.sh 99490.profile 99490-syms.txt manager.ko ksud hb99490-payload.txt hb99490-post.sh; do\n" +
+                "  [ -f \"\$S/\$f\" ] || echo \"WRAP_MISSING=\$f\"\n" +
+                "done\n" +
+                "cp -f \"\$S/cve99490\" \"\$S/ko_patch\" \"\$S/run-99490.sh\" \"\$D\"/ || echo 'WRAP_CP_ENGINE=1'\n" +
+                "cp -f \"\$S/99490.profile\" \"\$D/99490.profile\" || echo 'WRAP_CP_PROFILE=1'\n" +
+                "cp -f \"\$S/99490-syms.txt\" \"\$D/99490-syms.txt\" || echo 'WRAP_CP_SYMS=1'\n" +
+                "cp -f \"\$S/manager.ko\" \"\$D/manager.ko\" || echo 'WRAP_CP_KO=1'\n" +
+                "cp -f \"\$S/ksud\" \"\$D/ksud\" || echo 'WRAP_CP_KSUD=1'\n" +
+                "cp -f \"\$S/hb99490-payload.txt\" \"\$D/hb99490-payload.txt\" || echo 'WRAP_CP_PAYLOAD=1'\n" +
+                "cp -f \"\$S/hb99490-post.sh\" \"\$D/hb99490-post.sh\" || echo 'WRAP_CP_POST=1'\n" +
+                "echo 'WRAP_CP_DONE'\n" +
+                "chmod 755 \"\$D/cve99490\" \"\$D/ko_patch\" \"\$D/run-99490.sh\" \"\$D/ksud\" || echo 'WRAP_CHMOD755=1'\n" +
+                "chmod 644 \"\$D/99490.profile\" \"\$D/99490-syms.txt\" \"\$D/manager.ko\" \"\$D/hb99490-payload.txt\" \"\$D/hb99490-post.sh\" || echo 'WRAP_CHMOD644=1'\n" +
+                "echo 'WRAP_CHMOD_DONE'\n" +
+                "cd \"\$D\" || { echo 'WRAP_FAIL=cd'; exit 1; }\n" +
+                "export CVE_KREL='$rel'\n" +
+                "export CVE99490_PROFILE=\"\$D/99490.profile\"\n" +
+                "export CVE99490_SYMS=\"\$D/99490-syms.txt\"\n" +
+                "export CVE99490_KO_IN=\"\$D/manager.ko\"\n" +
+                "export CVE99491_MANAGER='$pkg'\n" +
+                "export CVE99490_CERT_SIZE='$certSize'\n" +
+                "export CVE99490_CERT_HASH='$hash'\n" +
+                "export CVE99490_SELINUX_HIDE='$hide'\n" +
+                "echo 'WRAP_EXEC'\n" +
+                "exec sh \"\$D/run-99490.sh\"\n"
     }
 
     /** 外置 98260 套件（jdy98260_ksu）：kit zip 已解到 stage/kit，运行脚本在 stage/98260。 */
@@ -2012,6 +2537,10 @@ class WinRootRunner(private val context: Context) {
                 "export HB53361_SELINUX_HIDE='${if (selinuxHide) 1 else 0}'\n" +
                 "export SAFE_MODE='${if (safeMode) 1 else 0}'\n" +
                 "cd \"\$D\"\n" +
+                "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud-cleanroom\" debug su 2>/dev/null | head -1) || true\n" +
+                "case \"\$PRE\" in\n" +
+                "  *uid=0*) echo '[precheck] 当前 boot 已有 root（KernelSU 模块已加载）；请重启手机后再跑，否则本轮会失败或误报'; exit 9;;\n" +
+                "esac\n" +
                 "exec sh \"\$D/ksu_chain.sh\"\n"
     }
 
@@ -2062,9 +2591,22 @@ class WinRootRunner(private val context: Context) {
                 "cd \"\$D\"\n" +
                 "echo \"HB99233_ENV uid=\$(id -u) selinux=\$(getenforce) uhid=\$(ls -l /dev/uhid 2>&1)\"\n" +
                 "if [ ! -x \"\$D/cve99233\" ]; then echo 'HB99233_ENGINE=missing'; ls -l \"\$D\"; exit 1; fi\n" +
-                "LEAK=\$(./cve99233 leakprof 2>&1)\n" +
-                "echo \"\$LEAK\"\n" +
-                "SLIDE=\$(printf '%s\\n' \"\$LEAK\" | sed -n 's/.*slide=0x\\([0-9a-f]*\\).*/\\1/p')\n" +
+                "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud\" debug su 2>/dev/null | head -1) || true\n" +
+                "case \"\$PRE\" in\n" +
+                "  *uid=0*) echo '[precheck] 当前 boot 已有 root（KernelSU 模块已加载）；请重启手机后再跑，否则本轮会失败或误报'; exit 9;;\n" +
+                "esac\n" +
+                "LEAK=\n" +
+                "SLIDE=\n" +
+                "i=0\n" +
+                "while [ \"\$i\" -lt 3 ]; do\n" +
+                "  i=\$((i+1))\n" +
+                "  LEAK=\$(./cve99233 leakprof 2>&1) || true\n" +
+                "  echo \"\$LEAK\"\n" +
+                "  SLIDE=\$(printf '%s\\n' \"\$LEAK\" | sed -n 's/.*slide=0x\\([0-9a-f]*\\).*/\\1/p')\n" +
+                "  if [ -n \"\$SLIDE\" ]; then break; fi\n" +
+                "  echo \"HB99233_LEAK_RETRY=\$i\"\n" +
+                "  sleep 2\n" +
+                "done\n" +
                 "if [ -z \"\$SLIDE\" ]; then echo 'HB99233_LEAK=fail'; ls -l \"\$D/profile\" \"\$D/cve99233\" 2>&1; exit 1; fi\n" +
                 "echo \"HB99233_SLIDE=0x\$SLIDE\"\n" +
                 "./ko_patch kernelsu.ko kernelsu-patched.ko syms \"0x\$SLIDE\" \"\$R\"\n" +
@@ -2592,7 +3134,7 @@ private fun SupportCard(state: WinRootState, runner: WinRootRunner) {
         !state.online -> "网络不可用，已禁止执行"
         !matched -> when {
             state.serverStatus == "匹配中" -> "正在匹配内核…"
-            state.serverStatus == "未绑定" -> "请先输入邀请码绑定服务器"
+            state.serverStatus == "未绑定" -> "请先获取绑定码完成服务器绑定"
             state.serverError.isNotBlank() -> state.serverError
             else -> "内核未匹配或服务器不可达"
         }
@@ -2674,16 +3216,27 @@ private fun StatusGlyph(ok: Boolean, color: Color) {
 
 @Composable
 private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
+    val context = LocalContext.current
     var routeExpanded by remember { mutableStateOf(false) }
     GlassCard {
         InfoRow("设备", prettyDeviceName(state).ifBlank { "读取中…" })
         Spacer(Modifier.height(16.dp))
         InfoRow("服务器", serverValue(state))
         Spacer(Modifier.height(6.dp))
-        BasicText(
-            "QQ群：127930421　入群 @Bot 获取免费邀请码",
-            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, color = KAccent),
-        )
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { openQqGroup(context, "127930421") }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                "QQ群：127930421　入群@塔菲bot[KLDA]绑定",
+                style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, color = KAccent),
+            )
+            Spacer(Modifier.width(6.dp))
+            BasicText("↗", style = TextStyle(fontSize = 12.sp, color = KAccent))
+        }
         if (state.serverToken.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
             InviteField(state, runner)
@@ -2710,7 +3263,7 @@ private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
                 !state.online -> "网络不可用"
                 state.serverStatus == "匹配中" -> "匹配中…"
                 state.serverStatus != "已连接" || state.serverRouteKey == null -> "内核未匹配"
-                else -> state.exploitRoute
+                else -> if (state.autoRoute) "自动 · ${state.exploitRoute}" else state.exploitRoute
             },
             onClick = { routeExpanded = !routeExpanded },
         )
@@ -2723,6 +3276,20 @@ private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
                 Modifier.padding(top = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val recommended = state.recommendedRoute
+                DarkOptionRow(
+                    title = "自动选择路线",
+                    subtitle = when {
+                        !state.autoRoute -> "已关闭，手动选择"
+                        recommended != null -> "服务器推荐：$recommended"
+                        else -> "服务器暂无推荐，按可用顺序"
+                    },
+                    selected = state.autoRoute,
+                    enabled = state.online && state.serverStatus == "已连接" &&
+                        state.serverRouteKey != null,
+                    onClick = { runner.setAutoRoute(!state.autoRoute) },
+                )
+                Spacer(Modifier.height(4.dp))
                 for (route in EXPLOIT_ROUTES) {
                     val status = state.serverRoutes.firstOrNull { it.id == route }?.status
                     val available = state.online && state.serverStatus == "已连接" &&
@@ -2730,7 +3297,10 @@ private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
                     DarkOptionRow(
                         title = route,
                         subtitle = when {
+                            route == state.exploitRoute && available && route == recommended ->
+                                "当前 · 服务器推荐"
                             route == state.exploitRoute && available -> "当前"
+                            route == recommended -> "服务器推荐 · ${routeStatusLabel(status ?: "")}"
                             status != null -> "服务器：${routeStatusLabel(status)}"
                             state.serverStatus == "匹配中" -> "等待服务器匹配…"
                             else -> "服务器未开放"
@@ -2822,38 +3392,47 @@ private fun ClickableInfoRow(label: String, value: String, onClick: () -> Unit) 
 
 @Composable
 private fun InviteField(state: WinRootState, runner: WinRootRunner) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
+    val context = LocalContext.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(
             Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(KCard2)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.inviteCode.isEmpty()) {
-                BasicText("输入邀请码", style = TextStyle(fontSize = 13.sp, color = KSub))
-            }
-            BasicTextField(
-                value = state.inviteCode,
-                onValueChange = runner::setInviteCode,
-                singleLine = true,
-                textStyle = TextStyle(fontSize = 13.sp, color = KText),
-                cursorBrush = SolidColor(KAccent),
-                modifier = Modifier.fillMaxWidth(),
+            BasicText(
+                "获取绑定码",
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { runner.claimBinding() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                style = TextStyle(fontSize = 12.sp, color = KAccent),
             )
+            if (state.claimCode.isNotEmpty()) {
+                BasicText(
+                    "绑定码：${state.claimCode}",
+                    style = TextStyle(fontSize = 12.sp, color = KText),
+                )
+                BasicText(
+                    "复制",
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("KLDA 绑定码", state.claimCode))
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    style = TextStyle(fontSize = 12.sp, color = KAccent),
+                )
+            }
         }
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(KAccent)
-                .clickable { runner.redeemInvite() }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            BasicText("绑定", style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White))
+        if (state.claimCode.isNotEmpty()) {
+            BasicText(
+                "在群里 @塔菲 直接发送：${state.claimCode}（只发这 6 位，App 会自动绑定）",
+                modifier = Modifier.padding(top = 2.dp),
+                style = TextStyle(fontSize = 11.sp, color = KSub),
+            )
         }
     }
 }
@@ -3353,6 +3932,29 @@ private fun AboutScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         GlassCard {
+            BasicText("开发者", style = TextStyle(
+                fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { openUrl(context, "https://github.com/KAILANGDEAO") }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    BasicText("KAILANGDEAO", style = TextStyle(
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = KText))
+                    Spacer(Modifier.height(2.dp))
+                    BasicText("GitHub · App 开源仓库 / 问题反馈", style = TextStyle(
+                        fontSize = 11.sp, color = KSub))
+                }
+                BasicText("↗", style = TextStyle(fontSize = 14.sp, color = KSub))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        GlassCard {
             BasicText("感谢", style = TextStyle(
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
             Spacer(Modifier.height(10.dp))
@@ -3401,7 +4003,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             BasicText("版权与开源许可", style = TextStyle(
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
             Spacer(Modifier.height(6.dp))
-            BasicText("KLDA © 2026 AOKAOKA · App 层源码以 Apache-2.0 许可", style = TextStyle(
+            BasicText("KLDA © 2026 AOKAOKA · App 源码以 Apache-2.0 开源", style = TextStyle(
                 fontSize = 12.sp, color = KText))
             Spacer(Modifier.height(6.dp))
             BasicText(
@@ -3409,6 +4011,8 @@ private fun AboutScreen(onBack: () -> Unit) {
                     "• CVE-2026-99491：GPL-2.0\n" +
                     "• CVE-2026-53361：MPL-2.0\n" +
                     "• CVE-2026-99233：MPL-2.0\n" +
+                    "• CVE-2026-99235：MPL-2.0\n" +
+                    "• CVE-2026-99490：MPL-2.0\n" +
                     "• CVE-2026-98260：MIT（woshigenm 上游重建）\n" +
                     "• KernelSU / SukiSU Nova：GPL-3.0\n" +
                     "• ko_patch：MIT\n" +
@@ -3418,7 +4022,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(6.dp))
             BasicText(
-                "完整许可证文本随 APK 放在 assets/licenses/。源码包暂不公开。" +
+                "完整许可证文本随 APK 放在 assets/licenses/。App 源码开源；内核资产（profile、符号表、KO 与提权引擎包）不公开。" +
                     "CVE-2026-98260 使用 woshigenm 的 MIT 上游重建，完整声明见第三方许可。",
                 style = TextStyle(fontSize = 11.sp, lineHeight = 17.sp, color = KSub),
             )
@@ -3505,6 +4109,43 @@ private fun openUrl(context: Context, url: String) {
             Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
+    } catch (_: Throwable) {
+    }
+}
+
+/** 直接打开 QQ 群资料卡；没有 QQ 时把群号复制到剪贴板。 */
+private fun openQqGroup(context: Context, groupUin: String) {
+    val deepLinks = listOf(
+        "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=$groupUin&card_type=group&source=qrcode",
+        "mqq://im/chat?chat_type=group&uin=$groupUin&version=1&src_type=web",
+    )
+    // 优先明确指定 QQ，避免被浏览器接走。
+    for (url in deepLinks) {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .setPackage("com.tencent.mobileqq")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        } catch (_: Throwable) {
+        }
+    }
+    // TIM / QQ HD 等变体。
+    for (url in deepLinks) {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        } catch (_: Throwable) {
+        }
+    }
+    try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("KLDA QQ群", groupUin))
+        Toast.makeText(context, "未找到 QQ，群号已复制：$groupUin", Toast.LENGTH_LONG).show()
     } catch (_: Throwable) {
     }
 }

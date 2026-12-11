@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -18,11 +19,12 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-val SERVER_BASE_URL: String = BuildConfig.SERVER_BASE_URL
+const val SERVER_BASE_URL = "https://klda.aokaoka.top"
 const val SERVER_KEY_ID = "25eee4754d48f78c"
 const val SERVER_PUBLIC_KEY_B64 = "QiBK1iGdkaI4HSo9/SUqXxsRB4eY2JxmH5ly8RASzT0="
 
@@ -46,6 +48,7 @@ data class ServerMatch(
     val release: String,
     val device: String,
     val routes: List<ServerRoute>,
+    val recommended: String? = null,
     val ticket: RunTicket? = null,
 )
 
@@ -54,6 +57,11 @@ data class AppVersionInfo(
     val latestName: String,
     val minSupportedCode: Long,
     val message: String,
+)
+
+data class ClaimStatus(
+    val status: String,
+    val inviteCode: String?,
 )
 
 class ServerClient(private val context: Context) {
@@ -86,6 +94,34 @@ class ServerClient(private val context: Context) {
     fun appVersionCode(): Long = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
     }.getOrDefault(0L)
+
+    fun claimStart(): Pair<String, String?> {
+        val body = JSONObject()
+            .put("device_hash", deviceHash())
+            .put("app_version", appVersionCode())
+        val json = JSONObject(request("/v1/auth/claim/start", "POST", null, body.toString()))
+        if (!json.optBoolean("ok")) {
+            throw ServerException(json.optString("error", "claim_failed"))
+        }
+        val code = json.optString("claim_code")
+        if (code.isBlank()) throw ServerException("服务器没有返回绑定码")
+        return code to json.optString("expires_at").takeIf { it.isNotBlank() }
+    }
+
+    /** 机器人处理绑定码后，App 轮询取回绑定到本设备的凭证。 */
+    fun claimStatus(claimCode: String): ClaimStatus {
+        val body = JSONObject()
+            .put("claim_code", claimCode)
+            .put("device_hash", deviceHash())
+        val json = JSONObject(request("/v1/auth/claim/status", "POST", null, body.toString()))
+        if (!json.optBoolean("ok")) {
+            throw ServerException(json.optString("error", "claim_failed"))
+        }
+        return ClaimStatus(
+            status = json.optString("status"),
+            inviteCode = json.optString("invite_code").takeIf { it.isNotBlank() },
+        )
+    }
 
     fun redeem(inviteCode: String, appVersion: Long): Pair<String, String?> {
         val body = JSONObject()
@@ -150,17 +186,21 @@ class ServerClient(private val context: Context) {
             )
         }
         if (routes.isEmpty()) throw ServerException("服务器没有可用路线")
+        val recommended = json.optString("recommended")
+            .takeIf { it.isNotBlank() && routes.any { route -> route.id == it } }
         return ServerMatch(
             release = kernel.optString("release", release),
             device = kernel.optString("device"),
             routes = routes,
+            recommended = recommended,
             ticket = runTicket,
         )
     }
 
     /**
-     * 资产下载带一次自动重试：传输截断或解密后的校验失败通常是偶发的，
-     * 删掉缓存再拉一次即可；HTTP/鉴权类错误不重试。
+     * 资产下载带自动重试：传输截断、校验失败和弱网异常（Socket/DNS/超时）
+     * 都是偶发的，删掉缓存再拉即可；HTTP/鉴权类错误不重试。最多 3 次，
+     * 间隔 1 s、2 s。
      */
     fun downloadAsset(
         token: String,
@@ -173,24 +213,39 @@ class ServerClient(private val context: Context) {
         enc: JSONObject? = null,
         ticket: RunTicket? = null,
     ): File {
-        return try {
-            downloadAssetOnce(
-                token, url, out, expectedSha256, expectedSize,
-                plainSha256, plainSize, enc, ticket,
-            )
-        } catch (e: ServerException) {
-            val message = e.message.orEmpty()
-            val retryable = message.contains("大小不匹配") ||
-                message.contains("SHA-256 不匹配") ||
-                message.contains("明文校验失败") ||
-                message.contains("资产解密失败")
-            if (!retryable) throw e
+        var last: Throwable? = null
+        for (attempt in 0..2) {
+            try {
+                return downloadAssetOnce(
+                    token, url, out, expectedSha256, expectedSize,
+                    plainSha256, plainSize, enc, ticket,
+                )
+            } catch (e: ServerException) {
+                val message = e.message.orEmpty()
+                val retryable = message.contains("大小不匹配") ||
+                    message.contains("SHA-256 不匹配") ||
+                    message.contains("明文校验失败") ||
+                    message.contains("资产解密失败")
+                if (!retryable) throw e
+                last = e
+            } catch (e: IOException) {
+                // SocketException / UnknownHostException / 超时：重试而不是整轮失败。
+                last = e
+            }
             out.delete()
-            downloadAssetOnce(
-                token, url, out, expectedSha256, expectedSize,
-                plainSha256, plainSize, enc, ticket,
-            )
+            File(out.parentFile, out.name + ".part").delete()
+            if (attempt < 2) {
+                try {
+                    Thread.sleep(if (attempt == 0) 1000L else 2000L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
         }
+        val err = last
+        if (err is IOException) throw err
+        if (err is ServerException) throw err
+        throw ServerException(err?.message ?: "资产下载失败")
     }
 
     private fun downloadAssetOnce(
@@ -226,6 +281,9 @@ class ServerClient(private val context: Context) {
             setRequestProperty("X-APK-SHA256", apkSha256())
             ticket?.header?.let { setRequestProperty("X-Run-Ticket", it) }
             setRequestProperty("Accept", "application/octet-stream")
+            // 服务器已对 application/octet-stream 开 gzip；手动声明后系统不再
+            // 透明解压，下面按 Content-Encoding 自行解压。
+            setRequestProperty("Accept-Encoding", "gzip")
         }
         try {
             val code = conn.responseCode
@@ -238,7 +296,9 @@ class ServerClient(private val context: Context) {
                     else "$error (HTTP $code)"
                 )
             }
-            conn.inputStream.use { input ->
+            val gzipped = conn.contentEncoding?.contains("gzip", ignoreCase = true) == true
+            conn.inputStream.use { raw ->
+                val input = if (gzipped) GZIPInputStream(raw) else raw
                 FileOutputStream(tmp).use { output ->
                     input.copyTo(output, 65536)
                 }

@@ -5,9 +5,9 @@ import android.content.pm.PackageManager
 import java.security.MessageDigest
 
 object SignatureCheck {
-    // 默认是官方签名证书的 SHA-256；开源自构建通过
-    // -PkldaOfficialSha256=<你的证书哈希> 覆盖，留空则不校验签名。
-    val OFFICIAL_SHA256: String = BuildConfig.OFFICIAL_SHA256
+    // CN=WinRoot 的证书 SHA-256；改包重签后这个值会变。
+    const val OFFICIAL_SHA256 =
+        "10eb995a7f596ca4f60914a2db152f0960614f0ef5ccc23973fa0fde452ce749"
 
     fun signerSha256(context: Context): String? {
         return runCatching {
@@ -23,6 +23,5 @@ object SignatureCheck {
         }.getOrNull()
     }
 
-    fun isOfficial(context: Context): Boolean =
-        OFFICIAL_SHA256.isBlank() || signerSha256(context) == OFFICIAL_SHA256
+    fun isOfficial(context: Context): Boolean = signerSha256(context) == OFFICIAL_SHA256
 }
