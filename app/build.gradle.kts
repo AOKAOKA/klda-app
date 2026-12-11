@@ -15,14 +15,11 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10148
-        versionName = "1.1.48"
+        versionCode = 10150
+        versionName = "1.1.50"
         ndk {
             abiFilters += "arm64-v8a"
         }
-        // 开源仓库不内置服务地址与官方签名；自行构建时按需填写。
-        buildConfigField("String", "SERVER_BASE_URL", "\"\"")
-        buildConfigField("String", "OFFICIAL_SHA256", "\"\"")
     }
 
     signingConfigs {
@@ -42,12 +39,25 @@ android {
         }
         getByName("release") {
             signingConfig = signingConfigs.getByName("winroot")
+            // 防改包第一层：混淆/裁剪掉类名、字符串与调用点，抬高定位检查点的成本。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+        // 同位冒烟包：applicationId 不同，可与正式包/离线包共存，用于验证 R8 不炸。
+        create("probe") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".probe"
+            versionNameSuffix = "-probe"
+            matchingFallbacks += listOf("release")
         }
     }
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     compileOptions {

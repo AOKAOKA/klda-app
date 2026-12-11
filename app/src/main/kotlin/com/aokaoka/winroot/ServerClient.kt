@@ -2,6 +2,8 @@ package com.aokaoka.winroot
 
 import android.content.Context
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import net.i2p.crypto.eddsa.EdDSAEngine
 import net.i2p.crypto.eddsa.EdDSAPublicKey
@@ -16,9 +18,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
+import java.util.UUID
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -91,6 +98,86 @@ class ServerClient(private val context: Context) {
         return sha256Hex(raw.toByteArray())
     }
 
+    private val deviceKeyAlias = "klda_device_signing_v1"
+
+    /** 运行时读取自身签名证书摘要；改包重签后这里会变成攻击者的证书。 */
+    private val apkSignerSha256: String by lazy {
+        SignatureCheck.signerSha256(context).orEmpty()
+    }
+
+    /** Android Keystore 中的 ECDSA P-256 密钥；私钥不可导出。 */
+    private fun deviceKeyPair(): KeyPair {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getEntry(deviceKeyAlias, null) as? KeyStore.PrivateKeyEntry
+        if (existing != null) {
+            return KeyPair(existing.certificate.publicKey, existing.privateKey)
+        }
+        val generator = KeyPairGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_EC,
+            "AndroidKeyStore",
+        )
+        generator.initialize(
+            KeyGenParameterSpec.Builder(
+                deviceKeyAlias,
+                KeyProperties.PURPOSE_SIGN,
+            )
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .build()
+        )
+        return generator.generateKeyPair()
+    }
+
+    private fun devicePublicKeyB64(): String =
+        Base64.encodeToString(deviceKeyPair().public.encoded, Base64.NO_WRAP)
+
+    private fun signatureHeaders(
+        method: String,
+        path: String,
+        body: ByteArray?,
+    ): List<Pair<String, String>> {
+        val timestamp = System.currentTimeMillis() / 1000L
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val signer = apkSignerSha256
+        val canonical = buildString {
+            append(method.uppercase())
+            append('\n')
+            append(path)
+            append('\n')
+            append(sha256Hex(body ?: ByteArray(0)))
+            append('\n')
+            append(timestamp)
+            append('\n')
+            append(nonce)
+            // 签名证书摘要也进规范化串：中间人改不了，服务端才能把它当硬条件。
+            if (signer.isNotBlank()) {
+                append('\n')
+                append(signer)
+            }
+        }
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(deviceKeyPair().private)
+            update(canonical.toByteArray(Charsets.UTF_8))
+            sign()
+        }
+        return listOf(
+            "X-Device-Timestamp" to timestamp.toString(),
+            "X-Device-Nonce" to nonce,
+            "X-Device-Signature" to Base64.encodeToString(signature, Base64.NO_WRAP),
+        )
+    }
+
+    /** 老设备迁移：把当前 Keystore 公钥登记到服务器；已登记同一把钥匙时幂等。 */
+    fun ensureDeviceKey(token: String) {
+        val body = JSONObject().put("device_pubkey", devicePublicKeyB64()).toString()
+        try {
+            request("/v1/auth/device-key", "POST", token, body)
+        } catch (e: ServerException) {
+            // 服务器已有旧密钥：不能静默覆盖，交给上层的重新绑定流程。
+            if (!e.message.orEmpty().contains("device_key_already_set")) throw e
+        }
+    }
+
     fun appVersionCode(): Long = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
     }.getOrDefault(0L)
@@ -128,6 +215,7 @@ class ServerClient(private val context: Context) {
             .put("invite_code", inviteCode)
             .put("device_hash", deviceHash())
             .put("app_version", appVersion)
+            .put("device_pubkey", devicePublicKeyB64())
         val json = JSONObject(request("/v1/auth/redeem", "POST", null, body.toString()))
         if (!json.optBoolean("ok")) {
             throw ServerException(json.optString("error", "redeem_failed"))
@@ -273,13 +361,21 @@ class ServerClient(private val context: Context) {
         }
         out.parentFile?.mkdirs()
         val tmp = File(out.parentFile, out.name + ".part")
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val assetUrl = URL(url)
+        val conn = (assetUrl.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
             readTimeout = 120_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("X-APK-SHA256", apkSha256())
+            if (apkSignerSha256.isNotBlank()) {
+                setRequestProperty("X-APK-SIGNER-SHA256", apkSignerSha256)
+            }
             ticket?.header?.let { setRequestProperty("X-Run-Ticket", it) }
+            // 与普通请求同一套设备签名；GET 无请求体，按空字节参与摘要。
+            signatureHeaders("GET", assetUrl.file, null).forEach { (name, value) ->
+                setRequestProperty(name, value)
+            }
             setRequestProperty("Accept", "application/octet-stream")
             // 服务器已对 application/octet-stream 开 gzip；手动声明后系统不再
             // 透明解压，下面按 Content-Encoding 自行解压。
@@ -553,22 +649,34 @@ class ServerClient(private val context: Context) {
         token: String?,
         body: String?,
     ): String {
-        val conn = (URL(if (path.startsWith("http")) path else SERVER_BASE_URL + path)
-            .openConnection() as HttpURLConnection).apply {
+        val bodyBytes = body?.toByteArray(Charsets.UTF_8)
+        val url = URL(if (path.startsWith("http")) path else SERVER_BASE_URL + path)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 60_000
             setRequestProperty("Accept", "application/json")
             setRequestProperty("X-APK-SHA256", apkSha256())
-            if (token != null) setRequestProperty("Authorization", "Bearer $token")
+            if (apkSignerSha256.isNotBlank()) {
+                setRequestProperty("X-APK-SIGNER-SHA256", apkSignerSha256)
+            }
+            if (token != null) {
+                setRequestProperty("Authorization", "Bearer $token")
+                // 服务器登记公钥后要求每个带 token 的请求都签名；
+                // 绝对地址按 URL 的 path+query 参与规范化，不能把域名算进去。
+                val signPath = if (path.startsWith("http")) url.file else path
+                signatureHeaders(method, signPath, bodyBytes).forEach { (name, value) ->
+                    setRequestProperty(name, value)
+                }
+            }
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
         }
         try {
-            if (body != null) {
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (bodyBytes != null) {
+                conn.outputStream.use { it.write(bodyBytes) }
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream

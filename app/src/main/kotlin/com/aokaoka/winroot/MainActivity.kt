@@ -265,6 +265,7 @@ class WinRootRunner(private val context: Context) {
         }
     }
     private var serverMatch: ServerMatch? = null
+    private var deviceKeyEnsured = false
     private var lastVersionCheck = 0L
     private var lastRootProbeAt = 0L
     private var pendingRun = false
@@ -586,6 +587,8 @@ class WinRootRunner(private val context: Context) {
                 "绑定码无效或已过期，请在 App 里重新获取"
             lower.contains("invite_bound_to_other_device") ->
                 "绑定码已绑定其他设备；请在申请时的设备上操作，或重新获取绑定码"
+            lower.contains("apk_signer") ->
+                "当前 APK 未通过官方签名校验，请安装官方版本（改包/重签版会被服务器拒绝）"
             lower.contains("apk_hash_mismatch") ->
                 "当前 APK 未通过服务器白名单（版本过旧或不是官方包），请更新后再试$suffix"
             lower.contains("app_version_too_old") ->
@@ -604,6 +607,9 @@ class WinRootRunner(private val context: Context) {
                 "绑定已失效（换手机/恢复出厂后常见）。请在 App 点「获取绑定码」重新绑定"
             lower.contains("device_revoked") ->
                 "设备绑定已撤销。请在 App 点「获取绑定码」重新绑定"
+            lower.contains("device_signature") || lower.contains("device_key") ||
+                lower.contains("invalid_device_key") ->
+                "设备签名校验失败。请先确认系统时间准确；仍失败请在 App 点「获取绑定码」重新绑定"
             lower.contains("invalid_token") || lower.contains("unauthorized") ||
                 (lower.contains("token") && lower.contains("invalid")) ->
                 "设备绑定已失效。请在 App 点「获取绑定码」重新绑定"
@@ -658,6 +664,12 @@ class WinRootRunner(private val context: Context) {
         scope.launch {
             state = state.copy(online = true, serverStatus = "匹配中", serverError = "")
             try {
+                if (!deviceKeyEnsured) {
+                    // 老 token 首次升级：把 Keystore 公钥补登记到服务器；
+                    // 登记成功后该设备后续请求自动带签名。
+                    withContext(Dispatchers.IO) { server.ensureDeviceKey(token) }
+                    deviceKeyEnsured = true
+                }
                 val osv = System.getProperty("os.version") ?: ""
                 val match = withContext(Dispatchers.IO) {
                     server.match(

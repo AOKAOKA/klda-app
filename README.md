@@ -53,8 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.48`（versionCode `10148`）
-- APK sha256 `215bc531dcb87c8f44a0c85a9a6f4e014cb9984ae4cf38664b0e3534a9920de6`
+- KLDA `1.1.50`（versionCode `10150`）
+- APK sha256 `6a4f18330738249abd77a4a245289c943d87e9d84167664cb6ef1f0a5efd1c15`
+- 1.1.50：启用 R8 混淆与资源压缩（APK 约 6.9 MB）；新增 Android Keystore
+  ECDSA 设备请求签名、nonce 防重放、APK 签名证书摘要上送与服务端校验。
+  1.1.48 及更早版本停止服务。
 - 1.1.48：GT g08de + SukiSU Nova 时路线列表把 99491 标为不可用并禁止选择，
   自动选择跳过该组合；其余同 1.1.47。
 
