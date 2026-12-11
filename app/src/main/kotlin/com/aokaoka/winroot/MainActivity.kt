@@ -157,6 +157,14 @@ private fun routeStatusLabel(status: String): String = when (status) {
     else -> status
 }
 
+private fun routeBlockedByManager(
+    kernel: String,
+    managerPkg: String?,
+    route: String,
+): Boolean = route == "CVE-2026-99491" &&
+    managerPkg == "com.sukisu.nova" &&
+    kernel.contains("g08de1e2b38ba")
+
 private data class Repo(val name: String, val desc: String, val url: String)
 
 private val EXPLOIT_REPOS = listOf(
@@ -662,9 +670,18 @@ class WinRootRunner(private val context: Context) {
                 serverMatch = match
                 val routes = match.routes.map { ServerRouteSummary(it.id, it.status) }
                 val recommended = match.recommended
+                val blockedRoute = if (routeBlockedByManager(
+                        match.release, state.managerPkg, "CVE-2026-99491")) {
+                    "CVE-2026-99491"
+                } else {
+                    null
+                }
                 val desired = when {
-                    state.autoRoute -> autoPreferredRoute(routes, recommended)
-                        ?: state.exploitRoute.takeIf { id -> routes.any { it.id == id } }
+                    state.autoRoute -> autoPreferredRoute(routes, recommended, blockedRoute)
+                        ?: state.exploitRoute.takeIf { id ->
+                            id != blockedRoute && routes.any { it.id == id }
+                        }
+                        ?: routes.firstOrNull { it.id != blockedRoute }?.id
                         ?: routes.first().id
                     routes.any { it.id == state.exploitRoute } -> state.exploitRoute
                     else -> routes.first().id
@@ -1989,13 +2006,15 @@ class WinRootRunner(private val context: Context) {
     private fun autoPreferredRoute(
         routes: List<ServerRouteSummary>,
         recommended: String?,
+        blockedRoute: String? = null,
     ): String? {
-        if (routes.any { it.id == "CVE-2026-99491" && it.status != "disabled" }) {
+        if (blockedRoute != "CVE-2026-99491" &&
+            routes.any { it.id == "CVE-2026-99491" && it.status != "disabled" }) {
             return "CVE-2026-99491"
         }
         return recommended?.takeIf { id ->
-            routes.any { it.id == id && it.status != "disabled" }
-        }
+            id != blockedRoute && routes.any { it.id == id && it.status != "disabled" }
+        } ?: routes.firstOrNull { it.id != blockedRoute && it.status != "disabled" }?.id
     }
 
     fun setAutoRoute(enabled: Boolean) {
@@ -2004,7 +2023,17 @@ class WinRootRunner(private val context: Context) {
             .edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
         var next = state.copy(autoRoute = enabled)
         val recommended = state.recommendedRoute
-        val preferred = if (enabled) autoPreferredRoute(state.serverRoutes, recommended) else null
+        val blockedRoute = if (routeBlockedByManager(
+                state.kernel, state.managerPkg, "CVE-2026-99491")) {
+            "CVE-2026-99491"
+        } else {
+            null
+        }
+        val preferred = if (enabled) {
+            autoPreferredRoute(state.serverRoutes, recommended, blockedRoute)
+        } else {
+            null
+        }
         if (enabled && preferred != null) {
             next = next.copy(exploitRoute = preferred)
             val note = if (recommended != null && recommended != preferred) {
@@ -3292,11 +3321,13 @@ private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
                 Spacer(Modifier.height(4.dp))
                 for (route in EXPLOIT_ROUTES) {
                     val status = state.serverRoutes.firstOrNull { it.id == route }?.status
+                    val blocked = routeBlockedByManager(state.kernel, state.managerPkg, route)
                     val available = state.online && state.serverStatus == "已连接" &&
-                        status != null && status != "disabled"
+                        status != null && status != "disabled" && !blocked
                     DarkOptionRow(
                         title = route,
                         subtitle = when {
+                            blocked -> "不可用 · 请改用官方 KernelSU"
                             route == state.exploitRoute && available && route == recommended ->
                                 "当前 · 服务器推荐"
                             route == state.exploitRoute && available -> "当前"

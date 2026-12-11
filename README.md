@@ -53,9 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.47`（versionCode `10147`）
-- APK sha256 `7d2c2fe4be2e3f1802035bc0c1c4f5b7523180653164b36fb6d11255d21891fd`
-- 1.1.47：路线状态文案改为「可用 / 适配完成 / 测试中 / 不可用」；其余同 1.1.46。
+- KLDA `1.1.48`（versionCode `10148`）
+- APK sha256 `215bc531dcb87c8f44a0c85a9a6f4e014cb9984ae4cf38664b0e3534a9920de6`
+- 1.1.48：GT g08de + SukiSU Nova 时路线列表把 99491 标为不可用并禁止选择，
+  自动选择跳过该组合；其余同 1.1.47。
 
 ## 许可证
 
