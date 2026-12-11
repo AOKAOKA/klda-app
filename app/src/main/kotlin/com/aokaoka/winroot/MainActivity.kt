@@ -265,7 +265,8 @@ class WinRootRunner(private val context: Context) {
         }
     }
     private var serverMatch: ServerMatch? = null
-    private var deviceKeyEnsured = false
+    @Volatile private var deviceKeyEnsured = false
+    private val deviceKeyLock = Any()
     private var lastVersionCheck = 0L
     private var lastRootProbeAt = 0L
     private var pendingRun = false
@@ -665,10 +666,18 @@ class WinRootRunner(private val context: Context) {
             state = state.copy(online = true, serverStatus = "匹配中", serverError = "")
             try {
                 if (!deviceKeyEnsured) {
-                    // 老 token 首次升级：把 Keystore 公钥补登记到服务器；
-                    // 登记成功后该设备后续请求自动带签名。
-                    withContext(Dispatchers.IO) { server.ensureDeviceKey(token) }
-                    deviceKeyEnsured = true
+                    // 老 token 首次升级：把 Keystore 公钥补登记到服务器。
+                    // 启动时可能有多个 refreshServer 并发，必须单飞；否则两个
+                    // 协程并发生成同一个 Keystore 别名，会出现一个请求用旧键
+                    // 签名、服务端却已登记新键的竞态。
+                    withContext(Dispatchers.IO) {
+                        synchronized(deviceKeyLock) {
+                            if (!deviceKeyEnsured) {
+                                server.ensureDeviceKey(token)
+                                deviceKeyEnsured = true
+                            }
+                        }
+                    }
                 }
                 val osv = System.getProperty("os.version") ?: ""
                 val match = withContext(Dispatchers.IO) {

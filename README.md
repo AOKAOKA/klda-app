@@ -53,8 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
-- KLDA `1.1.50`（versionCode `10150`）
-- APK sha256 `6a4f18330738249abd77a4a245289c943d87e9d84167664cb6ef1f0a5efd1c15`
+- KLDA `1.1.51`（versionCode `10151`）
+- APK sha256 `0d75e3af2a6caaa4d98add8af4d7786404b793798c366abbc41d02cffe46a2b7`
+- 1.1.51：修复升级后首次启动时设备密钥并发登记的竞态（`ensureDeviceKey`
+  单飞、Keystore 生成同步），避免偶发一次「设备签名校验失败」；其余同 1.1.50。
 - 1.1.50：启用 R8 混淆与资源压缩（APK 约 6.9 MB）；新增 Android Keystore
   ECDSA 设备请求签名、nonce 防重放、APK 签名证书摘要上送与服务端校验。
   1.1.48 及更早版本停止服务。

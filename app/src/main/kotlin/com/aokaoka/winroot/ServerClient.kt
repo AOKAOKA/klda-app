@@ -106,6 +106,7 @@ class ServerClient(private val context: Context) {
     }
 
     /** Android Keystore 中的 ECDSA P-256 密钥；私钥不可导出。 */
+    @Synchronized
     private fun deviceKeyPair(): KeyPair {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = keyStore.getEntry(deviceKeyAlias, null) as? KeyStore.PrivateKeyEntry
