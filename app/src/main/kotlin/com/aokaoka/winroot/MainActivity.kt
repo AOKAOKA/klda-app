@@ -1054,8 +1054,16 @@ class WinRootRunner(private val context: Context) {
                         if (kitPkg != "me.weishu.kernelsu" && kitPkg != "com.sukisu.nova") {
                             throw IllegalStateException("套件管理器不受支持（只做官方 KernelSU / SukiSU Nova）: $kitPkg")
                         }
-                        kitManagerPkg = kitPkg
                         val managerLabel = meta.optString("manager_label", kitPkg)
+                        // 套件路线要求指定管理器；没装就不要启动引擎，直接给出可执行的提示。
+                        if (runCatching {
+                                context.packageManager.getPackageInfo(kitPkg, 0)
+                            }.isFailure) {
+                            throw IllegalStateException(
+                                "此路线需要先安装 $managerLabel（$kitPkg）；App 不会代装，请安装后重试"
+                            )
+                        }
+                        kitManagerPkg = kitPkg
                         append("[stage] kit=$engine manager=$managerLabel($kitManagerPkg)")
                         script = buildScriptJdyKit(stage, kitManagerPkg ?: "")
                     } else {

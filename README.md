@@ -53,6 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.52`（versionCode `10152`）
+- APK sha256 `bd11f2f3e95af47d1ef6503a5b084784c441758286677b310d12d2f043060f1b`
+- 1.1.52：外置套件路线启动前检查 kit 声明的管理器是否已安装，
+  未安装直接提示需要安装哪个管理器，不再启动引擎后给「重启手机」的误导提示。
 - KLDA `1.1.51`（versionCode `10151`）
 - APK sha256 `0d75e3af2a6caaa4d98add8af4d7786404b793798c366abbc41d02cffe46a2b7`
 - 1.1.51：修复升级后首次启动时设备密钥并发登记的竞态（`ensureDeviceKey`
