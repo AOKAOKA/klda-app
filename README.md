@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.54`（versionCode `10154`）
+- APK sha256 `65b27373b91cd82173d16aa7c725fa5b2e21b98d52afba617bef88477dceb77b`
+- 1.1.54：运行开始时快照所选提权路线，避免运行中切换路线导致资产与脚本混用
+  （例如下载 99491 资产却进入 99233 分支）；root 检查优先使用
+  `/system/bin/sh`，规避模块加载后 Shizuku 的 `sh` ENOSYS。
 - KLDA `1.1.53`（versionCode `10153`）
 - APK sha256 `861c3ec2f69cae4550dbfbbf0f7dc1e0c116946cc3e7b9ffe5b68b20ced2ec0e`
 - 1.1.53：修复 99491 在某些设备上因 `/data/local/tmp` 残留旧 root 文件

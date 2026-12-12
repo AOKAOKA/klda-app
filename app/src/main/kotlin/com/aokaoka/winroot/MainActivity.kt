@@ -273,6 +273,7 @@ class WinRootRunner(private val context: Context) {
     private var pendingClean = false
     private var claimPollJob: Job? = null
     private var child: Process? = null
+    private var lastRunRoute: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val liveLock = Any()
@@ -911,6 +912,12 @@ class WinRootRunner(private val context: Context) {
     }
 
     private fun launchRun() {
+        // Snapshot the selected route: the user may change the selector while
+        // the run is being prepared.  Every decision in this run (match, asset
+        // download, script branch, log upload) must use the route that was
+        // selected when the run started, never the live UI state.
+        val runRoute = state.exploitRoute
+        lastRunRoute = runRoute
         state = state.copy(starting = true)
         var started = false
         try {
@@ -938,9 +945,9 @@ class WinRootRunner(private val context: Context) {
             refreshServer()
             return
         }
-        val serverRoute = match.routes.firstOrNull { it.id == state.exploitRoute }
+        val serverRoute = match.routes.firstOrNull { it.id == runRoute }
         if (serverRoute == null) {
-            append("[server] 服务器没有 ${state.exploitRoute} 的可用路线")
+            append("[server] 服务器没有 $runRoute 的可用路线")
             return
         }
         // 外置套件路线（assets.kit）声明所需管理器，但绝不代装；没装就由脚本报错退出。
@@ -961,7 +968,7 @@ class WinRootRunner(private val context: Context) {
         }
         // 98260 一旦 PARKED，本次开机就不能再跑；标记放应用外部私有目录，
         // 避免被 /data/local/tmp 的清理动作带走。
-        if (state.exploitRoute == "CVE-2026-98260" && parkedThisBoot()) {
+        if (runRoute == "CVE-2026-98260" && parkedThisBoot()) {
             append("[run] 本次开机 98260 已 PARKED，必须重启后再跑")
             state = state.copy(suggestReboot = true)
             toast("上次 98260 已 PARKED，请先重启")
@@ -975,7 +982,7 @@ class WinRootRunner(private val context: Context) {
         } catch (t: Throwable) {
             append("[log] 实时日志创建失败: $t")
         }
-        append("[run] 路线 ${state.exploitRoute} · 设备 $route · 管理器 " +
+        append("[run] 路线 $runRoute · 设备 $route · 管理器 " +
             (if (kitRoute) "按套件声明使用已安装管理器" else state.manager))
         if (state.managerHint.isNotEmpty()) append("[manager] ${state.managerHint}")
         var kitManagerPkg: String? = null
@@ -1005,7 +1012,7 @@ class WinRootRunner(private val context: Context) {
                     }.getOrNull()
                     if (refreshed != null) serverMatch = refreshed
                     val activeMatch = refreshed ?: match
-                    val activeRoute = activeMatch.routes.firstOrNull { it.id == state.exploitRoute }
+                    val activeRoute = activeMatch.routes.firstOrNull { it.id == runRoute }
                         ?: serverRoute
                     val activeKitRef = activeRoute.payload.optJSONObject("assets")
                         ?.optJSONObject("kit") ?: kitRef
@@ -1033,7 +1040,7 @@ class WinRootRunner(private val context: Context) {
                     val engineRef = assets.optJSONObject("engine")
                     fun stageEngine(dest: File) {
                         val ref = engineRef ?: throw IllegalStateException(
-                            "服务器没有 ${state.exploitRoute} 的引擎包，请重新匹配"
+                            "服务器没有 $runRoute 的引擎包，请重新匹配"
                         )
                         dest.mkdirs()
                         unzipTo(fetchAsset(ref), dest)
@@ -1084,7 +1091,7 @@ class WinRootRunner(private val context: Context) {
                     append("[stage] manager=$selectedPkg branch=$branch")
                     // GT g08de 的 99491 在 SukiSU Nova 下会 KSU_SYSCALL_BROKEN；
                     // 官方 KernelSU 已验证可用。这里提前拒绝，避免白跑一轮。
-                    if (state.exploitRoute == "CVE-2026-99491" &&
+                    if (runRoute == "CVE-2026-99491" &&
                         state.kernel.contains("g08de1e2b38ba") &&
                         selectedPkg == "com.sukisu.nova") {
                         throw IllegalStateException(
@@ -1108,7 +1115,7 @@ class WinRootRunner(private val context: Context) {
                         .optJSONObject("route")?.optInt("revision", 0) ?: 0
                     append("[stage] 服务器资产就绪 route=${serverRoute.id} revision=$revision")
 
-                    if (state.exploitRoute == "CVE-2026-53361") {
+                    if (runRoute == "CVE-2026-53361") {
                         val d53361 = File(stage, "53361")
                         if (!d53361.mkdirs() && !d53361.isDirectory) {
                             throw IllegalStateException("无法创建 53361 staging 目录")
@@ -1132,7 +1139,7 @@ class WinRootRunner(private val context: Context) {
                             state.selinuxHide,
                             state.safeMode,
                         )
-                    } else if (state.exploitRoute == "CVE-2026-99233") {
+                    } else if (runRoute == "CVE-2026-99233") {
                         val d99233 = File(stage, "99233")
                         if (!d99233.mkdirs() && !d99233.isDirectory) {
                             throw IllegalStateException("无法创建 99233 staging 目录")
@@ -1152,7 +1159,7 @@ class WinRootRunner(private val context: Context) {
                             state.selinuxHide,
                             state.safeMode,
                         )
-                    } else if (state.exploitRoute == "CVE-2026-99235") {
+                    } else if (runRoute == "CVE-2026-99235") {
                         val d99235 = File(stage, "99235")
                         if (!d99235.mkdirs() && !d99235.isDirectory) {
                             throw IllegalStateException("无法创建 99235 staging 目录")
@@ -1164,7 +1171,7 @@ class WinRootRunner(private val context: Context) {
                         ksudFile.copyTo(File(d99235, "ksud"), overwrite = true)
                         append("[stage] 99235 profile=99235.profile manager=$selectedPkg")
                         script = buildScript99235(stage, state.kernel)
-                    } else if (state.exploitRoute == "CVE-2026-99490") {
+                    } else if (runRoute == "CVE-2026-99490") {
                         val d99490 = File(stage, "99490")
                         if (!d99490.mkdirs() && !d99490.isDirectory) {
                             throw IllegalStateException("无法创建 99490 staging 目录")
@@ -1197,7 +1204,7 @@ class WinRootRunner(private val context: Context) {
                             append("[stage] 99490 profile=99490.profile manager=$selectedPkg")
                             script = buildScript99490(stage, state.kernel)
                         }
-                    } else if (state.exploitRoute == "CVE-2026-98260") {
+                    } else if (runRoute == "CVE-2026-98260") {
                         val d98260 = File(stage, "98260")
                         if (!d98260.mkdirs() && !d98260.isDirectory) {
                             throw IllegalStateException("无法创建 98260 staging 目录")
@@ -1352,7 +1359,7 @@ class WinRootRunner(private val context: Context) {
                     }
                     val rooted = checkRootInternal(managerRegistered, engineSawRoot) && !leakFailedPreWrite
                     if (rooted) {
-                        val postKsud = if (state.exploitRoute == "CVE-2026-99490") {
+                        val postKsud = if (runRoute == "CVE-2026-99490") {
                             restoreEnforcingAfterRun(runTempDir)
                         } else null
                         applySelinuxHide(state.selinuxHide, postKsud)
@@ -1455,7 +1462,7 @@ class WinRootRunner(private val context: Context) {
         val text = compactLogLines(state.logs).joinToString("\n")
         if (text.isBlank() || state.logs.size < 2) return
         val kernel = state.kernel
-        val route = state.exploitRoute
+        val route = lastRunRoute ?: state.exploitRoute
         val manager = state.managerPkg ?: ""
         val result = if (state.root == "已就绪") "rooted" else "not_rooted"
         scope.launch {
@@ -1528,7 +1535,14 @@ class WinRootRunner(private val context: Context) {
                 "printf 'id; getenforce; exit\\n' | \"\$K\" debug su 2>&1; " +
                 "elif command -v su >/dev/null 2>&1; then su -c 'id; getenforce' 2>&1; " +
                 "else getenforce 2>&1; echo \"ctx=$(cat /proc/self/attr/current 2>/dev/null)\"; fi"
-            val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
+            // Some kernels/module states make Shizuku's PATH lookup fail with
+            // ENOSYS ("Cannot run program \"sh\"") after the LKM is live.
+            // Try the absolute shell first, then the historical relative name.
+            val process = try {
+                newShizukuProcess(arrayOf("/system/bin/sh", "-c", cmd))
+            } catch (_: Throwable) {
+                newShizukuProcess(arrayOf("sh", "-c", cmd))
+            }
             val text = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
             process.waitFor()
             val ready = text.contains("uid=0") || text.contains("u:r:ksu:s0")
@@ -1765,7 +1779,7 @@ class WinRootRunner(private val context: Context) {
                 appendLine("started=$now")
                 appendLine("device=${state.device}")
                 appendLine("kernel=${state.kernel}")
-                appendLine("exploit=${state.exploitRoute}")
+                appendLine("exploit=${lastRunRoute ?: state.exploitRoute}")
                 appendLine("device_route=$route")
                 appendLine("manager=${state.manager} (${state.managerPkg ?: "?"})")
                 appendLine("manager_mode=manual")
