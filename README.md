@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.53`（versionCode `10153`）
+- APK sha256 `861c3ec2f69cae4550dbfbbf0f7dc1e0c116946cc3e7b9ffe5b68b20ced2ec0e`
+- 1.1.53：修复 99491 在某些设备上因 `/data/local/tmp` 残留旧 root 文件
+  导致启动清理失败、引擎未启动的问题；改用独立临时目录，并通过
+  `CVE99491_KO` / `CVE99491_KSUD` 指向该目录内的 `ksu.ko` / `ksud`。
 - KLDA `1.1.52`（versionCode `10152`）
 - APK sha256 `bd11f2f3e95af47d1ef6503a5b084784c441758286677b310d12d2f043060f1b`
 - 1.1.52：外置套件路线启动前检查 kit 声明的管理器是否已安装，

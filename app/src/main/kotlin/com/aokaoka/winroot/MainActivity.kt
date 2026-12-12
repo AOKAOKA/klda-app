@@ -2256,12 +2256,12 @@ class WinRootRunner(private val context: Context) {
                     "export CVE99491_MANAGER_VERSION_CODES='${managers.joinToString(",") { it.versionCode.toString() }}'\n"
         } else ""
         return "set -e\n" +
-                "D=/data/local/tmp/winroot\n" +
+                "D=\$(mktemp -d /data/local/tmp/winroot-99491.XXXXXX 2>/dev/null) || D=/data/local/tmp/winroot-99491-\$\$\n" +
                 "S='$ext'\n" +
                 "R='$r'\n" +
                 "APK='$apk'\n" +
-                "rm -rf \"\$D\"\n" +
-                "rm -f /data/local/tmp/hb-packages.list\n" +
+                "rm -rf \"\$D\" 2>/dev/null || true\n" +
+                "rm -f /data/local/tmp/hb-packages.list 2>/dev/null || true\n" +
                 "mkdir -p \"\$D\"\n" +
                 "if [ ! -r \"\$S/exp99491\" ]; then\n" +
                 "  echo '[stage] external unreadable, unzip APK'\n" +
@@ -2293,10 +2293,8 @@ class WinRootRunner(private val context: Context) {
                 "  chmod 755 \"\$D/su/\"*\n" +
                 "fi\n" +
                 (if (suOverlay) "export CVE99491_SU_OVERLAY=1\n" else "") +
-                "cp -f \"\$D/ksu.ko\" /data/local/tmp/ksu-a13.ko\n" +
-                "cp -f \"\$S/ksud\" /data/local/tmp/klda-ksud\n" +
-                "chmod 755 /data/local/tmp/klda-ksud\n" +
-                "export CVE99491_KSUD=/data/local/tmp/klda-ksud\n" +
+                "export CVE99491_KO=\"\$D/ksu.ko\"\n" +
+                "export CVE99491_KSUD=\"\$D/ksud\"\n" +
                 "export CVE99491_PROFILE=\"\$D/profile\"\n" +
                 "echo \"[diag] KSUD_ENV=\${CVE99491_KSUD:-}\"\n" +
                 "ls -l \"\$D/ksud\" \"\$D/exp99491\" 2>&1 || true\n" +
