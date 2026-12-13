@@ -26,5 +26,16 @@ Android Gradle Plugin 9.1.0 / Gradle 9.9.2
 
 完整许可证文本见 Apache-2.0.txt；eddsa 使用 CC0-1.0，无需署名。
 
+版权归属
+--------
+AndroidX / Compose：Copyright The Android Open Source Project
+Kotlin / kotlinx-coroutines：Copyright JetBrains s.r.o. and contributors
+Miuix：Copyright compose-miuix-ui contributors
+Shizuku：Copyright RikkaApps
+eddsa：CC0-1.0，无署名要求
+（AndroidX / Kotlin / Miuix / Shizuku 均为 Apache-2.0，完整许可证见 Apache-2.0.txt）
+
+以上为直接依赖；AndroidX / Compose / Kotlin 的传递依赖同为 Apache-2.0。
+
 本仓库不包含 exploit 引擎、payload、ko_patch、KernelSU/SukiSU 的 KO 或 ksud、
 设备 profile、服务器客户端、邀请码/绑定逻辑或服务器凭据。

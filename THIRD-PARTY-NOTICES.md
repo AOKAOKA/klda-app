@@ -11,6 +11,23 @@ App 层源码使用/依赖的第三方项目：
 | net.i2p.crypto:eddsa | 0.3.0 | Ed25519 验签兜底 | CC0 1.0 |
 | Android Gradle Plugin / Gradle | 9.1.0 / 9.9.2 | 构建 | Apache-2.0 |
 
+运行时许可证文本随 APK 放在 `app/src/main/assets/licenses/`。
+
+## 上游版权
+
+- AndroidX / Compose：Copyright The Android Open Source Project（Apache-2.0）
+- Kotlin / kotlinx-coroutines：Copyright JetBrains s.r.o. and contributors（Apache-2.0）
+- top.yukonga.miuix.kmp (Miuix)：Copyright compose-miuix-ui contributors（Apache-2.0）
+- dev.rikka.shizuku:api/provider：Copyright RikkaApps（Apache-2.0）
+- net.i2p.crypto:eddsa：CC0-1.0，无署名要求
+- Android Gradle Plugin / Gradle：构建工具，不随 APK 分发
+
+## 依赖范围
+
+上表是直接依赖；AndroidX / Compose / Kotlin 的传递依赖同样为 Apache-2.0。
+完整依赖树可用 `gradle :app:dependencies` 查看；运行 APK 的许可证文本以
+`app/src/main/assets/licenses/` 为准。
+
 ## 未包含的敏感资产
 
 本仓库不包含 exploit 引擎、payload、`ko_patch`、后置脚本、`kernelsu.ko`
