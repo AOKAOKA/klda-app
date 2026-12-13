@@ -59,4 +59,5 @@ gradle :app:assembleDebug
 ## 许可证
 
 App 层源码采用 Apache License 2.0，见 `LICENSE`。
-第三方依赖与未包含的敏感资产见 `THIRD-PARTY-NOTICES.md`。
+版权与第三方归属见 `NOTICE` 和 `THIRD-PARTY-NOTICES.md`。
+运行时许可证文本随 APK 放在 `app/src/main/assets/licenses/`。
