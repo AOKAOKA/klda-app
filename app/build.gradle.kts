@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -22,23 +24,40 @@ android {
         }
     }
 
+    // 签名材料从 keystore.properties（已被 .gitignore 忽略）读取：
+    //   storeFile=winroot.keystore
+    //   storePassword=...
+    //   keyAlias=winroot
+    //   keyPassword=...
+    // 仓库不保存口令；没有该文件时 debug 用默认调试密钥，release 保持未签名。
+    val keystorePropsFile = rootProject.file("keystore.properties")
+    val keystoreProps = Properties()
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { stream -> keystoreProps.load(stream) }
+    }
+    val hasKeystore = keystorePropsFile.isFile && listOf(
+        "storeFile", "storePassword", "keyAlias", "keyPassword",
+    ).all { !keystoreProps.getProperty(it).isNullOrBlank() }
+
     signingConfigs {
-        create("winroot") {
-            storeFile = rootProject.file("winroot.keystore")
-            storePassword = "android"
-            keyAlias = "winroot"
-            keyPassword = "android"
-            enableV2Signing = true
-            enableV3Signing = true
+        if (hasKeystore) {
+            create("winroot") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("winroot")
+            if (hasKeystore) signingConfig = signingConfigs.getByName("winroot")
         }
         getByName("release") {
-            signingConfig = signingConfigs.getByName("winroot")
+            if (hasKeystore) signingConfig = signingConfigs.getByName("winroot")
             // 防改包第一层：混淆/裁剪掉类名、字符串与调用点，抬高定位检查点的成本。
             isMinifyEnabled = true
             isShrinkResources = true
