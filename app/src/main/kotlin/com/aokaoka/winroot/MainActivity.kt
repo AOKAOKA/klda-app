@@ -1,5 +1,6 @@
 package com.aokaoka.winroot
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.Looper
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -97,6 +99,9 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val REQ_SHIZUKU = 1001
 private const val PREFS_NAME = "winroot"
@@ -172,6 +177,7 @@ class WinRootRunner(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pendingClean = false
+    private var lastRootProbeAt = 0L
 
     init {
         Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
@@ -229,8 +235,13 @@ class WinRootRunner(private val context: Context) {
             managerHint = "",
         )
         if (shizuku.contains("已授权")) {
-            scope.launch {
-                withContext(Dispatchers.IO) { checkRootInternal() }
+            // init 与 onResume 会连续触发 refresh；3 秒内只探测一次，避免日志重复。
+            val now = System.currentTimeMillis()
+            if (now - lastRootProbeAt > 3000L) {
+                lastRootProbeAt = now
+                scope.launch {
+                    withContext(Dispatchers.IO) { checkRootInternal() }
+                }
             }
         }
     }
@@ -393,6 +404,9 @@ class WinRootRunner(private val context: Context) {
                   echo CLEAN_OK
                 else
                   echo CLEAN_PARTIAL=${'$'}left
+                  ls -A /data/local/tmp 2>/dev/null | head -5 | while read -r n; do
+                    echo "CLEAN_LEFT=${'$'}n"
+                  done
                 fi
             """.trimIndent()
             val process = newShizukuProcess(arrayOf("sh", "-c", script))
@@ -409,13 +423,76 @@ class WinRootRunner(private val context: Context) {
                 CleanResult.Ok
             } else {
                 val left = Regex("CLEAN_PARTIAL=(\\d+)").find(out)?.groupValues?.get(1) ?: "?"
-                append("[clean] 清空 /data/local/tmp 未完成，剩余 $left 项（可能无权限）")
+                val names = Regex("(?m)^CLEAN_LEFT=(.+)$").findAll(out)
+                    .map { it.groupValues[1] }.toList()
+                val extra = if (names.isEmpty()) "" else "：${names.joinToString("、")}"
+                append("[clean] 清空 /data/local/tmp 未完成，剩余 $left 项$extra（可能无权限）")
                 CleanResult.Failed("剩余 $left 项未删除")
             }
         } catch (t: Throwable) {
             append("[clean] 失败: $t")
             CleanResult.Failed(t.message ?: t.toString())
         }
+    }
+
+    fun exportLogs() {
+        if (state.logs.isEmpty()) {
+            toast("暂无日志")
+            return
+        }
+        val snapshot = state
+        scope.launch {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val name = "klda-$stamp.log"
+            val text = buildString {
+                appendLine("KLDA ${appVersionString()}")
+                appendLine("exported=${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
+                appendLine("device=${snapshot.device}")
+                appendLine("kernel=${snapshot.kernel}")
+                appendLine("route=${snapshot.route ?: "unsupported"}")
+                appendLine("manager=${snapshot.manager} (${snapshot.managerPkg ?: "?"})")
+                appendLine("manager_hint=${snapshot.managerHint.ifEmpty { "-" }}")
+                appendLine("shizuku=${snapshot.shizuku}")
+                appendLine("root=${snapshot.root}")
+                appendLine("---- logs ----")
+                append(snapshot.logs.joinToString("\n"))
+                appendLine()
+            }
+            val path = withContext(Dispatchers.IO) {
+                try {
+                    writeLogToDownloads(name, text)
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+            if (path.isBlank()) {
+                append("[export] 导出失败")
+                toast("导出失败")
+            } else {
+                append("[export] 已导出: $path")
+                toast("日志已导出到 Download/KLDA/$name")
+            }
+        }
+    }
+
+    private fun writeLogToDownloads(name: String, text: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/KLDA")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("无法创建 Download/KLDA 文件")
+        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            ?: throw IllegalStateException("无法写入 Download/KLDA 文件")
+        val done = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        resolver.update(uri, done, null, null)
+        return Environment.getExternalStorageDirectory().absolutePath +
+            "/Download/KLDA/$name"
     }
 
     private fun resolveManagerIdentities(): List<ManagerIdentity> {
@@ -872,7 +949,7 @@ private fun MainScreen(
             item { SupportCard(state, runner) }
             item { InfoCard(state) }
             item { ControlsCard(state, runner) }
-            item { LogSection(state) }
+            item { LogSection(state, runner) }
         }
         Column(
             Modifier
@@ -1291,7 +1368,7 @@ private fun DarkOptionRow(
 
 
 @Composable
-private fun LogSection(state: WinRootState) {
+private fun LogSection(state: WinRootState, runner: WinRootRunner) {
     var expanded by remember { mutableStateOf(false) }
     GlassCard {
         Row(
@@ -1305,6 +1382,16 @@ private fun LogSection(state: WinRootState) {
                 style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText),
             )
             Spacer(Modifier.weight(1f))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(KAccent.copy(alpha = 0.16f))
+                    .clickable { runner.exportLogs() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                BasicText("导出", style = TextStyle(fontSize = 11.sp, color = KAccent))
+            }
+            Spacer(Modifier.width(8.dp))
             BasicText("${state.logs.size} 行", style = TextStyle(fontSize = 12.sp, color = KSub))
             BasicText(if (expanded) "  ▴" else "  ▾", style = TextStyle(fontSize = 12.sp, color = KSub))
         }
