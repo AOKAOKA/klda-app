@@ -2,13 +2,13 @@
 
 App 层源码使用/依赖的第三方项目：
 
-| 项目 | 用途 | 许可证 |
-|---|---|---|
-| AndroidX Activity / Compose / Foundation | UI | Apache-2.0 |
-| Kotlin / kotlinx-coroutines | 语言与协程 | Apache-2.0 |
-| top.yukonga.miuix.kmp (Miuix) | UI 组件 | Apache-2.0 |
-| dev.rikka.shizuku:api/provider | Shizuku 集成 | Apache-2.0 |
-| Android Gradle Plugin / Gradle | 构建 | Apache-2.0 |
+| 项目 | 版本 | 用途 | 许可证 |
+|---|---|---|---|
+| AndroidX Activity / Compose / Foundation | 1.13.0 / 1.12.1 | UI | Apache-2.0 |
+| Kotlin / kotlinx-coroutines | 2.4.20 / 1.10.2 | 语言与协程 | Apache-2.0 |
+| top.yukonga.miuix.kmp (Miuix) | 0.9.4 | UI 组件 | Apache-2.0 |
+| dev.rikka.shizuku:api/provider | 13.1.5 | Shizuku 集成 | Apache-2.0 |
+| Android Gradle Plugin / Gradle | 9.1.0 / 9.9.2 | 构建 | Apache-2.0 |
 
 运行时许可证文本随 APK 放在 `app/src/main/assets/licenses/`。
 

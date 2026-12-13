@@ -44,8 +44,9 @@ gradle :app:assembleDebug
 - exploit 引擎、payload、`ko_patch`、KO、`ksud`、设备 profile；
 - 资产下载、运行日志上传、默认服务器和 QQ 群入口。
 
-版本标识为 `1.1.17-open`（versionCode `10117`），**不对应官方 APK**，也不使用
-官方服务器的签名或鉴权配置。
+版本标识为 `1.1.58-open`（versionCode `10158`），**不对应官方 APK**，也不使用
+官方服务器的签名或鉴权配置。代码保持无服务器匹配、无邀请码、无 exploit 引擎的
+裁剪范围；1.1.18–1.1.58 的上述私有功能不会同步进本分支。
 
 ## 安全与使用边界
 

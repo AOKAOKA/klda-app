@@ -15,8 +15,8 @@ android {
         applicationId = "com.aokaoka.klda"
         minSdk = 31
         targetSdk = 37
-        versionCode = 10117
-        versionName = "1.1.17-open"
+        versionCode = 10158
+        versionName = "1.1.58-open"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -38,13 +38,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    packaging {
-        resources.excludes += setOf(
-            "META-INF/LICENSE*",
-            "META-INF/NOTICE*",
-            "META-INF/*.md",
-        )
-    }
 }
 
 kotlin {
