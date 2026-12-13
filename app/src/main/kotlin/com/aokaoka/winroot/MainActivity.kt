@@ -1278,7 +1278,8 @@ class WinRootRunner(private val context: Context) {
                     // 锚点会选中旧节点读不到事件；按 comm 精确清理后再启动。
                     val prelude = "pkill -9 -x exp99491 cve99490 cve99233 cve99235 " +
                         "cve53361 exp53361 magicroot 2>/dev/null || true; sleep 0.5\n" +
-                        "if [ -e /sys/module/kernelsu_lkm ] || [ -e /sys/module/kernelsu ]; then\n" +
+                        "if [ -e /sys/module/kernelsu_lkm ] || [ -e /sys/module/kernelsu ] || " +
+                        "   grep -qE '^(kernelsu|kernelsu_lkm) ' /proc/modules 2>/dev/null; then\n" +
                         "  echo '[precheck] 当前 boot 已加载 kernelsu 模块；请重启手机后再跑'\n" +
                         "  exit 9\n" +
                         "fi\n"
@@ -1294,6 +1295,7 @@ class WinRootRunner(private val context: Context) {
                     var parkedMarked = false
                     var precheckKeyring53361 = false
                     var precheckSelinux53361 = false
+                    var ksudCopyFailed = false
                     var runTempDir: String? = null
                     BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line: String?
@@ -1312,6 +1314,10 @@ class WinRootRunner(private val context: Context) {
                             ) {
                                 precheckKeyring53361 = true
                                 append("[warn] 53361 密钥环预检告警（add_key errno=13/122），引擎会继续尝试；若最终失败请重启后再试")
+                            }
+                            if (!ksudCopyFailed && text.contains("cannot copy staged ksud")) {
+                                ksudCopyFailed = true
+                                append("[warn] ksud 无法写入 /data/adb（errno=13）；请重启手机后再试")
                             }
                             if (text.startsWith("WRAP dir=")) {
                                 runTempDir = text.removePrefix("WRAP dir=").trim()
@@ -1378,7 +1384,12 @@ class WinRootRunner(private val context: Context) {
                             }
                         }
                     }
-                    val rc = process.waitFor()
+                    val rc = try {
+                        process.waitFor()
+                    } catch (t: Throwable) {
+                        append("[run] 等待引擎退出失败: ${t.message ?: t}；Shizuku 可能已断开，请重启后再试")
+                        -1
+                    }
                     append("[run] exit=$rc")
                     // 引擎明确报错（syscall 钩子损坏或 KSU_DONE rc=-1）时，
                     // 即使输出里出现过 u:r:ksu:s0 也不能算 root。
@@ -1607,7 +1618,10 @@ class WinRootRunner(private val context: Context) {
                 newShizukuProcess(arrayOf("sh", "-c", cmd))
             }
             val text = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
-            process.waitFor()
+            try {
+                process.waitFor()
+            } catch (_: Throwable) {
+            }
             val ready = text.contains("uid=0") || text.contains("u:r:ksu:s0")
             if (!ready && managerRegistered) {
                 withContext(Dispatchers.Main) {
@@ -1622,6 +1636,9 @@ class WinRootRunner(private val context: Context) {
                     root = if (ready) "已就绪" else "未就绪",
                     suggestReboot = if (ready) false else state.suggestReboot,
                 )
+            }
+            if (!ready && text.contains("could not retrieve kernelsu driver fd")) {
+                append("[manager] 取不到 KernelSU 驱动 fd；请重启后再试，或改用官方 KernelSU")
             }
             append("[root] ${text.replace("\n", " | ")}")
             ready
