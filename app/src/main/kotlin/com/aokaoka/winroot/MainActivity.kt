@@ -165,6 +165,19 @@ private fun routeBlockedByManager(
     managerPkg == "com.sukisu.nova" &&
     kernel.contains("g08de1e2b38ba")
 
+/** 非阻断提示：g160d 的 53361 + Nova 管理器注册成功率明显低于官方 KernelSU。 */
+private fun managerRouteHint(
+    kernel: String,
+    managerPkg: String?,
+    route: String,
+): String? =
+    if (route == "CVE-2026-53361" &&
+        managerPkg == "com.sukisu.nova" &&
+        kernel.contains("g160d27909d27")
+    ) {
+        "53361 建议官方 KernelSU（Nova 管理器注册成功率低）"
+    } else null
+
 private data class Repo(val name: String, val desc: String, val url: String)
 
 private val EXPLOIT_REPOS = listOf(
@@ -274,6 +287,7 @@ class WinRootRunner(private val context: Context) {
     private var claimPollJob: Job? = null
     private var child: Process? = null
     private var lastRunRoute: String? = null
+    private var runSeq = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val liveLock = Any()
@@ -918,6 +932,7 @@ class WinRootRunner(private val context: Context) {
         // selected when the run started, never the live UI state.
         val runRoute = state.exploitRoute
         lastRunRoute = runRoute
+        val seq = ++runSeq
         state = state.copy(starting = true)
         var started = false
         try {
@@ -985,6 +1000,15 @@ class WinRootRunner(private val context: Context) {
         append("[run] 路线 $runRoute · 设备 $route · 管理器 " +
             (if (kitRoute) "按套件声明使用已安装管理器" else state.manager))
         if (state.managerHint.isNotEmpty()) append("[manager] ${state.managerHint}")
+        // 测试者不再需要干等：跑满 3 分钟仍无结果时，自动把当前 live 日志
+        // 作为 snapshot 上传一次（不停止引擎，不影响最终结果上传）。
+        scope.launch {
+            delay(3 * 60 * 1000L)
+            if (state.running && seq == runSeq) {
+                append("[snapshot] 已运行 3 分钟，自动上传当前日志")
+                uploadRunLog(snapshot = true)
+            }
+        }
         var kitManagerPkg: String? = null
         val runAssetsDir = File(context.cacheDir, "run-assets")
         scope.launch {
@@ -1089,6 +1113,9 @@ class WinRootRunner(private val context: Context) {
                     append("[stage] 下载服务器资产…")
                     val branch = managerBranch(selectedPkg)
                     append("[stage] manager=$selectedPkg branch=$branch")
+                    managerRouteHint(state.kernel, selectedPkg, runRoute)?.let {
+                        append("[stage] 提示：$it")
+                    }
                     // GT g08de 的 99491 在 SukiSU Nova 下会 KSU_SYSCALL_BROKEN；
                     // 官方 KernelSU 已验证可用。这里提前拒绝，避免白跑一轮。
                     if (runRoute == "CVE-2026-99491" &&
@@ -1265,12 +1292,21 @@ class WinRootRunner(private val context: Context) {
                     var ksuHardFail = false
                     var engineLeakFailed = false
                     var parkedMarked = false
+                    var precheckKeyring53361 = false
                     var runTempDir: String? = null
                     BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
                             val text = line!!
                             append("[OUT] $text")
+                            if (!precheckKeyring53361 &&
+                                (text.contains("HB53361_SELINUX=not_permissive") ||
+                                    (text.contains("add_key(cve53361b") &&
+                                        (text.contains("errno=13") || text.contains("errno=122"))))
+                            ) {
+                                precheckKeyring53361 = true
+                                append("[precheck] 53361 密钥环/SELinux 预检失败，利用链未开始；请重启手机后再试，或改用 99491")
+                            }
                             if (text.startsWith("WRAP dir=")) {
                                 runTempDir = text.removePrefix("WRAP dir=").trim()
                             }
@@ -1456,21 +1492,26 @@ class WinRootRunner(private val context: Context) {
         return out
     }
 
-    private fun uploadRunLog() {
-        if (!state.autoUpload) return
+    private fun uploadRunLog(snapshot: Boolean = false, force: Boolean = false) {
+        if (!force && !state.autoUpload) return
         val token = state.serverToken ?: return
         val text = compactLogLines(state.logs).joinToString("\n")
         if (text.isBlank() || state.logs.size < 2) return
         val kernel = state.kernel
         val route = lastRunRoute ?: state.exploitRoute
         val manager = state.managerPkg ?: ""
-        val result = if (state.root == "已就绪") "rooted" else "not_rooted"
+        val result = when {
+            snapshot -> "snapshot"
+            state.root == "已就绪" -> "rooted"
+            else -> "not_rooted"
+        }
+        val body = if (snapshot) "[snapshot] 运行中快照\n$text" else text
         scope.launch {
             try {
                 val id = withContext(Dispatchers.IO) {
                     server.uploadLog(
                         token = token,
-                        logText = text,
+                        logText = body,
                         kernelRelease = kernel,
                         route = route,
                         managerPkg = manager,
@@ -1478,11 +1519,27 @@ class WinRootRunner(private val context: Context) {
                         result = result,
                     )
                 }
-                if (id > 0) append("[server] 运行日志已上传 #$id")
+                if (id > 0) {
+                    append(if (snapshot) "[server] 当前日志已上传 #$id" else "[server] 运行日志已上传 #$id")
+                }
             } catch (t: Throwable) {
                 append("[server] 运行日志上传失败: ${t.message ?: t}")
             }
         }
+    }
+
+    /** 运行中手动上传当前 live 日志；不受自动上传开关影响。 */
+    fun uploadCurrentLog() {
+        if (!state.running) {
+            toast("当前没有运行中的任务")
+            return
+        }
+        if (state.serverToken.isNullOrBlank()) {
+            toast("未绑定服务器，无法上传")
+            return
+        }
+        append("[server] 手动上传当前日志…")
+        uploadRunLog(snapshot = true, force = true)
     }
 
     fun stop() {
@@ -3101,7 +3158,7 @@ private fun MainScreen(
             item { SupportCard(state, runner) }
             item { InfoCard(state, runner) }
             item { ControlsCard(state, runner) }
-            item { LogSection(state) }
+            item { LogSection(state, runner) }
         }
         Column(
             Modifier
@@ -3552,11 +3609,14 @@ private fun ControlsCard(state: WinRootState, runner: WinRootRunner) {
                 } else {
                     for (opt in state.managerOptions) {
                         val supported = runner.managerSupported(opt.pkg)
+                        val routeHint = managerRouteHint(state.kernel, opt.pkg, state.exploitRoute)
                         DarkOptionRow(
                             title = opt.label,
                             subtitle = when {
                                 !supported -> runner.managerUnsupportedHint(opt.pkg)
+                                opt.pkg == state.managerPkg && routeHint != null -> "当前 · $routeHint"
                                 opt.pkg == state.managerPkg -> "当前"
+                                routeHint != null -> routeHint
                                 else -> null
                             },
                             selected = opt.pkg == state.managerPkg,
@@ -3765,7 +3825,7 @@ private fun ExecuteButton(state: WinRootState, runner: WinRootRunner) {
 }
 
 @Composable
-private fun LogSection(state: WinRootState) {
+private fun LogSection(state: WinRootState, runner: WinRootRunner) {
     var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(state.running) {
         if (state.running) expanded = true
@@ -3782,6 +3842,21 @@ private fun LogSection(state: WinRootState) {
                 style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText),
             )
             Spacer(Modifier.weight(1f))
+            if (state.running) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(KAccent.copy(alpha = 0.16f))
+                        .clickable { runner.uploadCurrentLog() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    BasicText(
+                        "上传当前日志",
+                        style = TextStyle(fontSize = 11.sp, color = KAccent),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
             BasicText("${state.logs.size} 行", style = TextStyle(fontSize = 12.sp, color = KSub))
             BasicText(if (expanded) "  ▴" else "  ▾", style = TextStyle(fontSize = 12.sp, color = KSub))
         }

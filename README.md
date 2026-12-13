@@ -53,6 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.55`（versionCode `10155`）
+- APK sha256 `07864d9bdb1941f3ce6a513a604be5350696288e2ff27df1b54d8f8216338585`
+- 1.1.55：运行满 3 分钟自动上传当前日志快照；日志卡片新增“上传当前日志”
+  按钮，测试者不必等引擎结束；快照带 `[snapshot]` 标记，不参与路线状态与成功率统计。
 - KLDA `1.1.54`（versionCode `10154`）
 - APK sha256 `65b27373b91cd82173d16aa7c725fa5b2e21b98d52afba617bef88477dceb77b`
 - 1.1.54：运行开始时快照所选提权路线，避免运行中切换路线导致资产与脚本混用
