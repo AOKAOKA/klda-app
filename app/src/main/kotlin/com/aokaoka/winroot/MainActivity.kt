@@ -470,7 +470,7 @@ class WinRootRunner(private val context: Context) {
                     server.claimStart()
                 }
                 state = state.copy(claimCode = code)
-                append("[server] 绑定码：$code；在群里 @塔菲 直接发送这 6 位")
+                append("[server] 绑定码：$code；在群里直接发送这 6 位（不用 @）")
                 append("[server] 机器人处理后 App 会自动完成绑定，请保持 App 打开")
                 if (!expires.isNullOrBlank()) append("[server] 绑定码有效期至 $expires")
                 startClaimPolling(code)
@@ -598,7 +598,7 @@ class WinRootRunner(private val context: Context) {
             }
         return when {
             lower.contains("claim_required") ->
-                "请先在 KLDA App 绑定页点「获取绑定码」，再在群里 @塔菲 直接发送这 6 位绑定码"
+                "请先在 KLDA App 绑定页点「获取绑定码」，再在群里直接发送这 6 位绑定码"
             lower.contains("claim_invalid") || lower.contains("claim_expired") || lower.contains("claim_used") ->
                 "绑定码无效或已过期，请在 App 里重新获取"
             lower.contains("invite_bound_to_other_device") ->
@@ -1293,19 +1293,25 @@ class WinRootRunner(private val context: Context) {
                     var engineLeakFailed = false
                     var parkedMarked = false
                     var precheckKeyring53361 = false
+                    var precheckSelinux53361 = false
                     var runTempDir: String? = null
                     BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
                             val text = line!!
                             append("[OUT] $text")
+                            if (!precheckSelinux53361 &&
+                                text.contains("HB53361_SELINUX=not_permissive")
+                            ) {
+                                precheckSelinux53361 = true
+                                append("[precheck] 53361 SELinux 未进入 permissive，利用链无法开始；请重启手机后再试，或改用 99491")
+                            }
                             if (!precheckKeyring53361 &&
-                                (text.contains("HB53361_SELINUX=not_permissive") ||
-                                    (text.contains("add_key(cve53361b") &&
-                                        (text.contains("errno=13") || text.contains("errno=122"))))
+                                text.contains("add_key(cve53361b") &&
+                                (text.contains("errno=13") || text.contains("errno=122"))
                             ) {
                                 precheckKeyring53361 = true
-                                append("[precheck] 53361 密钥环/SELinux 预检失败，利用链未开始；请重启手机后再试，或改用 99491")
+                                append("[warn] 53361 密钥环预检告警（add_key errno=13/122），引擎会继续尝试；若最终失败请重启后再试")
                             }
                             if (text.startsWith("WRAP dir=")) {
                                 runTempDir = text.removePrefix("WRAP dir=").trim()
@@ -2356,6 +2362,11 @@ class WinRootRunner(private val context: Context) {
                 "fi\n" +
                 "chmod 755 \"\$D/exp99491\" \"\$D/ksud\" \"\$D/manager_crown.sh\"\n" +
                 "chmod 644 \"\$D/profile\" \"\$D/syms\" \"\$D/ksu.ko\"\n" +
+                // 1.1.53 起 99491 改用唯一临时目录，但线上引擎仍硬编码读取
+                // /data/local/tmp/ksu-a13.ko；不预置就会在 Enforcing 下走
+                // extract_module → ensure_ksud，errno=13 提前失败。
+                "cp -f \"\$D/ksu.ko\" /data/local/tmp/ksu-a13.ko 2>/dev/null || true\n" +
+                "chmod 644 /data/local/tmp/ksu-a13.ko 2>/dev/null || true\n" +
                 "SU_SRC=\"\$S/su\"\n" +
                 "[ -d \"\$SU_SRC\" ] || SU_SRC=\"\$S/99491/su\"\n" +
                 "if [ -d \"\$SU_SRC\" ]; then\n" +
@@ -3358,7 +3369,7 @@ private fun InfoCard(state: WinRootState, runner: WinRootRunner) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(
-                "QQ群：127930421　入群@塔菲bot[KLDA]绑定",
+                "QQ群：127930421　入群直接发送绑定码",
                 style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, color = KAccent),
             )
             Spacer(Modifier.width(6.dp))
@@ -3558,7 +3569,7 @@ private fun InviteField(state: WinRootState, runner: WinRootRunner) {
         }
         if (state.claimCode.isNotEmpty()) {
             BasicText(
-                "在群里 @塔菲 直接发送：${state.claimCode}（只发这 6 位，App 会自动绑定）",
+                "在群里直接发送：${state.claimCode}（只发这 6 位，不用 @，App 会自动绑定）",
                 modifier = Modifier.padding(top = 2.dp),
                 style = TextStyle(fontSize = 11.sp, color = KSub),
             )
