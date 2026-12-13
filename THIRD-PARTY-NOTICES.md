@@ -2,14 +2,14 @@
 
 App 层源码使用/依赖的第三方项目：
 
-| 项目 | 用途 | 许可证 |
-|---|---|---|
-| AndroidX Activity / Compose / Foundation | UI | Apache-2.0 |
-| Kotlin / kotlinx-coroutines | 语言与协程 | Apache-2.0 |
-| top.yukonga.miuix.kmp (Miuix) | UI 组件 | Apache-2.0 |
-| dev.rikka.shizuku:api/provider | Shizuku 集成 | Apache-2.0 |
-| net.i2p.crypto:eddsa | Ed25519 验签兜底 | CC0 1.0 |
-| Android Gradle Plugin / Gradle | 构建 | Apache-2.0 |
+| 项目 | 版本 | 用途 | 许可证 |
+|---|---|---|---|
+| AndroidX Activity / Compose / Foundation | 1.13.0 / 1.12.1 | UI | Apache-2.0 |
+| Kotlin / kotlinx-coroutines | 2.4.20 / 1.10.2 | 语言与协程 | Apache-2.0 |
+| top.yukonga.miuix.kmp (Miuix) | 0.9.4 | UI 组件 | Apache-2.0 |
+| dev.rikka.shizuku:api/provider | 13.1.5 | Shizuku 集成 | Apache-2.0 |
+| net.i2p.crypto:eddsa | 0.3.0 | Ed25519 验签兜底 | CC0 1.0 |
+| Android Gradle Plugin / Gradle | 9.1.0 / 9.9.2 | 构建 | Apache-2.0 |
 
 ## 未包含的敏感资产
 
@@ -24,6 +24,7 @@ App 层源码使用/依赖的第三方项目：
 
 ## 美术素材
 
-公开源码使用中性占位图（`avatar_*.xml`、`ic_launcher_foreground.xml`）。
-原 App 的启动图标和作者头像未包含在此仓库；官方发行包如使用这些素材，
+当前公开仓库中，`avatar_*.xml` 使用中性占位图；`main` 分支保留 KLDA 文字图标
+（`ic_launcher_foreground.png`），`open-source-app-layer` 分支使用矢量占位图。
+原 App 的白发少女头像/图标未包含在此仓库；官方发行包如使用这些素材，
 需由维护者确认授权。第三方构建请使用自己的图标/头像。

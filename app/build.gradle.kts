@@ -65,13 +65,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    packaging {
-        resources.excludes += setOf(
-            "META-INF/LICENSE*",
-            "META-INF/NOTICE*",
-            "META-INF/*.md",
-        )
-    }
 }
 
 kotlin {
