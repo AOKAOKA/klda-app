@@ -53,6 +53,12 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.59`（versionCode `10159`）
+- APK sha256 `ef704a09d64fb15c0e57178992515f48a07a40bf24711cfba5abe10427f543fb`
+- 1.1.59：绑定码与轮询状态持久化，切后台/被回收后自动恢复并继续绑定；
+  防连点、`claim/start` 幂等与弱网连接重置重试；未绑定时清除残留错误，
+  取消夜间误报维护；荣耀 GT（g08de）的 99233 在 SukiSU Nova 下直接拦截并
+  提示改用官方 KernelSU，自动选路避开当前管理器不支持的路线。
 - KLDA `1.1.55`（versionCode `10155`）
 - APK sha256 `07864d9bdb1941f3ce6a513a604be5350696288e2ff27df1b54d8f8216338585`
 - 1.1.55：运行满 3 分钟自动上传当前日志快照；日志卡片新增“上传当前日志”

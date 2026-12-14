@@ -187,7 +187,7 @@ class ServerClient(private val context: Context) {
         val body = JSONObject()
             .put("device_hash", deviceHash())
             .put("app_version", appVersionCode())
-        val json = JSONObject(request("/v1/auth/claim/start", "POST", null, body.toString()))
+        val json = JSONObject(request("/v1/auth/claim/start", "POST", null, body.toString(), retries = 2))
         if (!json.optBoolean("ok")) {
             throw ServerException(json.optString("error", "claim_failed"))
         }
@@ -201,7 +201,7 @@ class ServerClient(private val context: Context) {
         val body = JSONObject()
             .put("claim_code", claimCode)
             .put("device_hash", deviceHash())
-        val json = JSONObject(request("/v1/auth/claim/status", "POST", null, body.toString()))
+        val json = JSONObject(request("/v1/auth/claim/status", "POST", null, body.toString(), retries = 1))
         if (!json.optBoolean("ok")) {
             throw ServerException(json.optString("error", "claim_failed"))
         }
@@ -231,7 +231,7 @@ class ServerClient(private val context: Context) {
     }
 
     fun appVersion(): AppVersionInfo {
-        val json = JSONObject(request("/v1/app/version", "GET", null, null))
+        val json = JSONObject(request("/v1/app/version", "GET", null, null, retries = 1))
         if (!json.optBoolean("ok")) {
             throw ServerException(json.optString("error", "version_check_failed"))
         }
@@ -252,7 +252,7 @@ class ServerClient(private val context: Context) {
         appVersion: Long,
     ): ServerMatch {
         val query = "release=${enc(release)}&fingerprint=${enc(fingerprint)}&app_version=$appVersion"
-        val json = JSONObject(request("/v1/match?$query", "GET", token, null))
+        val json = JSONObject(request("/v1/match?$query", "GET", token, null, retries = 1))
         if (!json.optBoolean("matched")) {
             throw ServerException(json.optString("reason", "unsupported_kernel"))
         }
@@ -644,50 +644,68 @@ class ServerClient(private val context: Context) {
         return json.optInt("id")
     }
 
+    private fun isTransientReset(t: IOException): Boolean {
+        val message = (t.message ?: "").lowercase()
+        return message.contains("connection reset") ||
+            message.contains("broken pipe") ||
+            message.contains("unexpected end of stream") ||
+            (t is java.net.SocketException && !message.contains("timeout"))
+    }
+
     private fun request(
         path: String,
         method: String,
         token: String?,
         body: String?,
+        retries: Int = 0,
     ): String {
         val bodyBytes = body?.toByteArray(Charsets.UTF_8)
         val url = URL(if (path.startsWith("http")) path else SERVER_BASE_URL + path)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("X-APK-SHA256", apkSha256())
-            if (apkSignerSha256.isNotBlank()) {
-                setRequestProperty("X-APK-SIGNER-SHA256", apkSignerSha256)
-            }
-            if (token != null) {
-                setRequestProperty("Authorization", "Bearer $token")
-                // 服务器登记公钥后要求每个带 token 的请求都签名；
-                // 绝对地址按 URL 的 path+query 参与规范化，不能把域名算进去。
-                val signPath = if (path.startsWith("http")) url.file else path
-                signatureHeaders(method, signPath, bodyBytes).forEach { (name, value) ->
-                    setRequestProperty(name, value)
+        var attempt = 0
+        while (true) {
+            try {
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("X-APK-SHA256", apkSha256())
+                    if (apkSignerSha256.isNotBlank()) {
+                        setRequestProperty("X-APK-SIGNER-SHA256", apkSignerSha256)
+                    }
+                    if (token != null) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                        // 服务器登记公钥后要求每个带 token 的请求都签名；
+                        // 绝对地址按 URL 的 path+query 参与规范化，不能把域名算进去。
+                        val signPath = if (path.startsWith("http")) url.file else path
+                        signatureHeaders(method, signPath, bodyBytes).forEach { (name, value) ->
+                            setRequestProperty(name, value)
+                        }
+                    }
+                    if (body != null) {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
                 }
+                try {
+                    if (bodyBytes != null) {
+                        conn.outputStream.use { it.write(bodyBytes) }
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) {
+                        throw ServerException(parseError(code, text))
+                    }
+                    return text
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (t: IOException) {
+                if (attempt >= retries || !isTransientReset(t)) throw t
+                attempt += 1
+                runCatching { Thread.sleep(350L * attempt) }
             }
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-        }
-        try {
-            if (bodyBytes != null) {
-                conn.outputStream.use { it.write(bodyBytes) }
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw ServerException(parseError(code, text))
-            }
-            return text
-        } finally {
-            conn.disconnect()
         }
     }
 

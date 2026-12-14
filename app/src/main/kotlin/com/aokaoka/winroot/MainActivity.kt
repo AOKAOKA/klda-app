@@ -127,6 +127,8 @@ private const val PREFS_NAME = "winroot"
 private const val KEY_MANAGER_PKG = "manager_pkg"
 private const val KEY_SERVER_TOKEN = "server_token"
 private const val KEY_SERVER_TOKEN_EXPIRES = "server_token_expires"
+private const val KEY_CLAIM_CODE = "claim_code"
+private const val KEY_CLAIM_EXPIRES = "claim_expires"
 private const val KEY_AUTO_UPLOAD = "auto_upload"
 private const val KEY_AUTO_ROUTE = "auto_route"
 private const val KEY_SELINUX_HIDE = "selinux_hide"
@@ -161,9 +163,16 @@ private fun routeBlockedByManager(
     kernel: String,
     managerPkg: String?,
     route: String,
-): Boolean = route == "CVE-2026-99491" &&
+): Boolean = (route == "CVE-2026-99491" || route == "CVE-2026-99233") &&
     managerPkg == "com.sukisu.nova" &&
     kernel.contains("g08de1e2b38ba")
+
+private fun parseIsoMillis(value: String?): Long =
+    try {
+        if (value.isNullOrBlank()) 0L else java.time.Instant.parse(value).toEpochMilli()
+    } catch (_: Throwable) {
+        0L
+    }
 
 /** 非阻断提示：g160d 的 53361 + Nova 管理器注册成功率明显低于官方 KernelSU。 */
 private fun managerRouteHint(
@@ -246,6 +255,8 @@ data class WinRootState(
     val latestVersionName: String = "",
     val inviteCode: String = "",
     val claimCode: String = "",
+    val claimExpires: String = "",
+    val claiming: Boolean = false,
     val serverToken: String? = null,
     val serverTokenExpires: String? = null,
     val autoUpload: Boolean = true,
@@ -320,6 +331,14 @@ class WinRootRunner(private val context: Context) {
         refresh()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val token = prefs.getString(KEY_SERVER_TOKEN, null)
+        val savedClaim = prefs.getString(KEY_CLAIM_CODE, null).orEmpty()
+        val savedClaimExpires = prefs.getString(KEY_CLAIM_EXPIRES, null).orEmpty()
+        val savedClaimExpMs = parseIsoMillis(savedClaimExpires)
+        val restoreClaim = token.isNullOrBlank() && savedClaim.isNotBlank() &&
+            (savedClaimExpMs == 0L || savedClaimExpMs > System.currentTimeMillis())
+        if (savedClaim.isNotBlank() && (!restoreClaim || !token.isNullOrBlank())) {
+            prefs.edit().remove(KEY_CLAIM_CODE).remove(KEY_CLAIM_EXPIRES).apply()
+        }
         state = state.copy(
             serverToken = token,
             serverTokenExpires = prefs.getString(KEY_SERVER_TOKEN_EXPIRES, null),
@@ -327,9 +346,15 @@ class WinRootRunner(private val context: Context) {
             autoRoute = prefs.getBoolean(KEY_AUTO_ROUTE, true),
             selinuxHide = prefs.getBoolean(KEY_SELINUX_HIDE, true),
             safeMode = prefs.getBoolean(KEY_SAFE_MODE, false),
+            claimCode = if (restoreClaim) savedClaim else "",
+            claimExpires = if (restoreClaim) savedClaimExpires else "",
             serverStatus = if (token.isNullOrBlank()) "未绑定" else "匹配中",
         )
         refreshServer()
+        if (restoreClaim) {
+            append("[server] 已恢复未完成的绑定码：$savedClaim，继续等待群内确认")
+            startClaimPolling(savedClaim, savedClaimExpires)
+        }
         connectivity?.let { manager ->
             runCatching { manager.registerDefaultNetworkCallback(networkCallback) }
         }
@@ -411,6 +436,43 @@ class WinRootRunner(private val context: Context) {
         if (!state.running) {
             checkForUpdate()
         }
+        if (!state.running && state.serverToken.isNullOrBlank() && state.claimCode.isNotBlank()) {
+            resumeClaimPolling()
+        }
+    }
+
+    private fun resumeClaimPolling() {
+        val code = state.claimCode
+        if (code.isBlank() || !state.serverToken.isNullOrBlank()) return
+        val expires = state.claimExpires
+        val expMs = parseIsoMillis(expires)
+        if (expMs != 0L && expMs <= System.currentTimeMillis()) {
+            clearPendingClaim(code, "绑定码已过期，请重新获取")
+            return
+        }
+        if (claimPollJob?.isActive == true) return
+        append("[server] 继续等待绑定码 $code 的群内确认")
+        startClaimPolling(code, expires)
+    }
+
+    private fun persistClaim(code: String, expires: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CLAIM_CODE, code)
+            .putString(KEY_CLAIM_EXPIRES, expires)
+            .apply()
+    }
+
+    private fun clearPendingClaim(code: String?, message: String? = null) {
+        val target = code ?: return
+        if (state.claimCode == target) {
+            state = state.copy(claimCode = "", claimExpires = "", claiming = false)
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_CLAIM_CODE, null) == target) {
+            prefs.edit().remove(KEY_CLAIM_CODE).remove(KEY_CLAIM_EXPIRES).apply()
+        }
+        if (!message.isNullOrBlank()) append("[server] $message")
     }
 
     private fun checkForUpdate() {
@@ -462,31 +524,48 @@ class WinRootRunner(private val context: Context) {
     }
 
     fun claimBinding() {
+        if (!state.serverToken.isNullOrBlank() || state.claiming) return
+        val existing = state.claimCode
+        if (existing.isNotBlank()) {
+            val expMs = parseIsoMillis(state.claimExpires)
+            if (expMs == 0L || expMs > System.currentTimeMillis()) {
+                resumeClaimPolling()
+                return
+            }
+            clearPendingClaim(existing)
+        }
+        state = state.copy(claiming = true, serverError = "")
         scope.launch {
-            state = state.copy(serverError = "")
             append("[server] 正在获取绑定码…")
             try {
                 val (code, expires) = withContext(Dispatchers.IO) {
                     server.claimStart()
                 }
-                state = state.copy(claimCode = code)
+                val exp = expires ?: ""
+                state = state.copy(claimCode = code, claimExpires = exp, claiming = false)
+                persistClaim(code, exp)
                 append("[server] 绑定码：$code；在群里直接发送这 6 位（不用 @）")
                 append("[server] 机器人处理后 App 会自动完成绑定，请保持 App 打开")
-                if (!expires.isNullOrBlank()) append("[server] 绑定码有效期至 $expires")
-                startClaimPolling(code)
+                if (exp.isNotBlank()) append("[server] 绑定码有效期至 $exp")
+                startClaimPolling(code, exp)
             } catch (t: Throwable) {
                 val reason = matchErrorText(t.message ?: t.toString())
-                state = state.copy(serverError = reason)
+                state = state.copy(serverError = reason, claiming = false)
                 append("[server] 获取绑定码失败: $reason")
             }
         }
     }
 
     /** 获取绑定码后轮询：机器人在群里绑好，App 自动取码并兑换。 */
-    private fun startClaimPolling(claimCode: String) {
+    private fun startClaimPolling(claimCode: String, expires: String = "") {
         claimPollJob?.cancel()
         claimPollJob = scope.launch {
-            val deadline = System.currentTimeMillis() + 10 * 60 * 1000L
+            val expMs = parseIsoMillis(expires)
+            val deadline = if (expMs > System.currentTimeMillis()) {
+                expMs
+            } else {
+                System.currentTimeMillis() + 10 * 60 * 1000L
+            }
             while (isActive && System.currentTimeMillis() < deadline) {
                 delay(2_000)
                 if (state.claimCode != claimCode) return@launch
@@ -500,7 +579,7 @@ class WinRootRunner(private val context: Context) {
                         message.contains("claim_used") ||
                         message.contains("claim_invalid")
                     ) {
-                        append("[server] 绑定码已失效，请点「获取绑定码」重新获取")
+                        clearPendingClaim(claimCode, "绑定码已失效，请点「获取绑定码」重新获取")
                         return@launch
                     }
                     continue
@@ -518,7 +597,7 @@ class WinRootRunner(private val context: Context) {
                 }
             }
             if (isActive && state.claimCode == claimCode) {
-                append("[server] 绑定码等待超时，请重新获取")
+                clearPendingClaim(claimCode, "绑定码等待超时，请重新获取")
             }
         }
     }
@@ -540,7 +619,11 @@ class WinRootRunner(private val context: Context) {
                     .edit()
                     .putString(KEY_SERVER_TOKEN, token)
                     .putString(KEY_SERVER_TOKEN_EXPIRES, expires)
+                    .remove(KEY_CLAIM_CODE)
+                    .remove(KEY_CLAIM_EXPIRES)
                     .apply()
+                claimPollJob?.cancel()
+                claimPollJob = null
                 serverMatch = null
                 state = state.copy(
                     serverToken = token,
@@ -549,6 +632,8 @@ class WinRootRunner(private val context: Context) {
                     serverError = "",
                     inviteCode = "",
                     claimCode = "",
+                    claimExpires = "",
+                    claiming = false,
                 )
                 append("[server] 绑定成功")
                 refreshServer()
@@ -576,11 +661,8 @@ class WinRootRunner(private val context: Context) {
      * HTTP 502/连接失败翻译成用户能看懂的原因，不改变实际匹配逻辑。
      */
     private fun inKldaMaintenanceWindow(): Boolean {
-        return try {
-            java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).hour < 8
-        } catch (_: Throwable) {
-            java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) < 8
-        }
+        // 服务端 2026-12-06 已取消 00:00-08:00 维护窗口，避免夜间把连接错误误报成维护。
+        return false
     }
 
     /** 把服务器/网络的原始错误翻译成明确的匹配失败原因。 */
@@ -638,6 +720,9 @@ class WinRootRunner(private val context: Context) {
                 maintenanceOr("服务器暂不可用$suffix（API 可能未启动或网关错误），请稍后再试")
             http == 426 -> "当前版本过旧，服务器拒绝服务，请更新"
             http == 403 -> "服务器拒绝访问（可能绑定状态、APK 哈希或设备异常）$suffix"
+            lower.contains("connection reset") || lower.contains("broken pipe") ||
+                lower.contains("unexpected end of stream") ->
+                maintenanceOr("网络连接被重置，请重试或切换网络")
             lower.contains("failed to connect") || lower.contains("connectexception") ||
                 lower.contains("timeout") || lower.contains("timed out") ||
                 lower.contains("unable to resolve host") ||
@@ -673,6 +758,7 @@ class WinRootRunner(private val context: Context) {
                 serverRoutes = emptyList(),
                 recommendedRoute = null,
                 serverRouteKey = null,
+                serverError = "",
             )
             return
         }
@@ -706,21 +792,19 @@ class WinRootRunner(private val context: Context) {
                 serverMatch = match
                 val routes = match.routes.map { ServerRouteSummary(it.id, it.status) }
                 val recommended = match.recommended
-                val blockedRoute = if (routeBlockedByManager(
-                        match.release, state.managerPkg, "CVE-2026-99491")) {
-                    "CVE-2026-99491"
-                } else {
-                    null
+                val blocked = { id: String ->
+                    routeBlockedByManager(match.release, state.managerPkg, id)
                 }
                 val desired = when {
-                    state.autoRoute -> autoPreferredRoute(routes, recommended, blockedRoute)
+                    state.autoRoute -> autoPreferredRoute(routes, recommended, blocked)
                         ?: state.exploitRoute.takeIf { id ->
-                            id != blockedRoute && routes.any { it.id == id }
+                            !blocked(id) && routes.any { it.id == id }
                         }
-                        ?: routes.firstOrNull { it.id != blockedRoute }?.id
+                        ?: routes.firstOrNull { it -> !blocked(it.id) }?.id
                         ?: routes.first().id
-                    routes.any { it.id == state.exploitRoute } -> state.exploitRoute
-                    else -> routes.first().id
+                    routes.any { it.id == state.exploitRoute } && !blocked(state.exploitRoute) ->
+                        state.exploitRoute
+                    else -> routes.firstOrNull { !blocked(it.id) }?.id ?: routes.first().id
                 }
                 val next = state.copy(
                     online = true,
@@ -842,10 +926,14 @@ class WinRootRunner(private val context: Context) {
     }
 
     private fun clearLocalBinding() {
+        claimPollJob?.cancel()
+        claimPollJob = null
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_SERVER_TOKEN)
             .remove(KEY_SERVER_TOKEN_EXPIRES)
+            .remove(KEY_CLAIM_CODE)
+            .remove(KEY_CLAIM_EXPIRES)
             .apply()
         serverMatch = null
         val next = state.copy(
@@ -857,6 +945,9 @@ class WinRootRunner(private val context: Context) {
             recommendedRoute = null,
             serverRouteKey = null,
             serverError = "",
+            claimCode = "",
+            claimExpires = "",
+            claiming = false,
         )
         state = next.copy(
             managerHint = managerMismatchHint(
@@ -1116,13 +1207,20 @@ class WinRootRunner(private val context: Context) {
                     managerRouteHint(state.kernel, selectedPkg, runRoute)?.let {
                         append("[stage] 提示：$it")
                     }
-                    // GT g08de 的 99491 在 SukiSU Nova 下会 KSU_SYSCALL_BROKEN；
-                    // 官方 KernelSU 已验证可用。这里提前拒绝，避免白跑一轮。
+                    // GT g08de 的 99491 Nova 会 KSU_SYSCALL_BROKEN；99233 的 Nova
+                    // 通用 KO 在 GT 上 execve 会 -ENOSYS。官方 KernelSU 已验证可用。
                     if (runRoute == "CVE-2026-99491" &&
                         state.kernel.contains("g08de1e2b38ba") &&
                         selectedPkg == "com.sukisu.nova") {
                         throw IllegalStateException(
                             "荣耀 GT（g08de）上 SukiSU Nova 与 99491 不兼容，请改用官方 KernelSU"
+                        )
+                    }
+                    if (runRoute == "CVE-2026-99233" &&
+                        state.kernel.contains("g08de1e2b38ba") &&
+                        selectedPkg == "com.sukisu.nova") {
+                        throw IllegalStateException(
+                            "荣耀 GT（g08de）上 99233 请改用官方 KernelSU，并在整机重启后再跑"
                         )
                     }
 
@@ -2114,6 +2212,10 @@ class WinRootRunner(private val context: Context) {
             append("[route] 服务器未开放 $route，不能选择")
             return
         }
+        if (routeBlockedByManager(state.kernel, state.managerPkg, route)) {
+            append("[route] 当前管理器不支持 $route，请改用官方 KernelSU")
+            return
+        }
         val next = state.copy(exploitRoute = route, autoRoute = false)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTO_ROUTE, false).apply()
@@ -2129,15 +2231,15 @@ class WinRootRunner(private val context: Context) {
     private fun autoPreferredRoute(
         routes: List<ServerRouteSummary>,
         recommended: String?,
-        blockedRoute: String? = null,
+        blocked: (String) -> Boolean = { false },
     ): String? {
-        if (blockedRoute != "CVE-2026-99491" &&
+        if (!blocked("CVE-2026-99491") &&
             routes.any { it.id == "CVE-2026-99491" && it.status != "disabled" }) {
             return "CVE-2026-99491"
         }
         return recommended?.takeIf { id ->
-            id != blockedRoute && routes.any { it.id == id && it.status != "disabled" }
-        } ?: routes.firstOrNull { it.id != blockedRoute && it.status != "disabled" }?.id
+            !blocked(id) && routes.any { it.id == id && it.status != "disabled" }
+        } ?: routes.firstOrNull { it -> !blocked(it.id) && it.status != "disabled" }?.id
     }
 
     fun setAutoRoute(enabled: Boolean) {
@@ -2146,14 +2248,11 @@ class WinRootRunner(private val context: Context) {
             .edit().putBoolean(KEY_AUTO_ROUTE, enabled).apply()
         var next = state.copy(autoRoute = enabled)
         val recommended = state.recommendedRoute
-        val blockedRoute = if (routeBlockedByManager(
-                state.kernel, state.managerPkg, "CVE-2026-99491")) {
-            "CVE-2026-99491"
-        } else {
-            null
+        val blocked = { id: String ->
+            routeBlockedByManager(state.kernel, state.managerPkg, id)
         }
         val preferred = if (enabled) {
-            autoPreferredRoute(state.serverRoutes, recommended, blockedRoute)
+            autoPreferredRoute(state.serverRoutes, recommended, blocked)
         } else {
             null
         }
@@ -3559,10 +3658,10 @@ private fun InviteField(state: WinRootState, runner: WinRootRunner) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             BasicText(
-                "获取绑定码",
+                if (state.claiming) "获取中…" else "获取绑定码",
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { runner.claimBinding() }
+                    .clickable { if (!state.claiming) runner.claimBinding() }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 style = TextStyle(fontSize = 12.sp, color = KAccent),
             )
