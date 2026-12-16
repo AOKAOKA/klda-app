@@ -53,6 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.60`（versionCode `10160`）
+- APK sha256 `18a573e4fdd09404cc15156596a02a3d81475869e330daef5a1383137949bec8`
+- 1.1.60：移除 App 内「隐藏 SELinux 状态」开关、偏好与设置项；路线脚本
+  参数固定为 0，并在提权成功后兜底将 `selinux_hide` 置 0；其余同 1.1.59。
 - KLDA `1.1.59`（versionCode `10159`）
 - APK sha256 `ef704a09d64fb15c0e57178992515f48a07a40bf24711cfba5abe10427f543fb`
 - 1.1.59：绑定码与轮询状态持久化，切后台/被回收后自动恢复并继续绑定；

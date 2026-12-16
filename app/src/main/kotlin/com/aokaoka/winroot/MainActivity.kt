@@ -131,7 +131,6 @@ private const val KEY_CLAIM_CODE = "claim_code"
 private const val KEY_CLAIM_EXPIRES = "claim_expires"
 private const val KEY_AUTO_UPLOAD = "auto_upload"
 private const val KEY_AUTO_ROUTE = "auto_route"
-private const val KEY_SELINUX_HIDE = "selinux_hide"
 private const val KEY_SAFE_MODE = "safe_mode"
 private const val KEY_DISCLAIMER_ACK = "disclaimer_ack"
 private const val KEY_DARK_MODE = "dark_mode"
@@ -260,7 +259,6 @@ data class WinRootState(
     val serverToken: String? = null,
     val serverTokenExpires: String? = null,
     val autoUpload: Boolean = true,
-    val selinuxHide: Boolean = true,
     val safeMode: Boolean = false,
     val running: Boolean = false,
     val starting: Boolean = false,
@@ -344,7 +342,6 @@ class WinRootRunner(private val context: Context) {
             serverTokenExpires = prefs.getString(KEY_SERVER_TOKEN_EXPIRES, null),
             autoUpload = prefs.getBoolean(KEY_AUTO_UPLOAD, true),
             autoRoute = prefs.getBoolean(KEY_AUTO_ROUTE, true),
-            selinuxHide = prefs.getBoolean(KEY_SELINUX_HIDE, true),
             safeMode = prefs.getBoolean(KEY_SAFE_MODE, false),
             claimCode = if (restoreClaim) savedClaim else "",
             claimExpires = if (restoreClaim) savedClaimExpires else "",
@@ -507,13 +504,6 @@ class WinRootRunner(private val context: Context) {
             .edit().putBoolean(KEY_AUTO_UPLOAD, enabled).apply()
         state = state.copy(autoUpload = enabled)
         append("[log] 自动上传日志 ${if (enabled) "开启" else "关闭"}")
-    }
-
-    fun setSelinuxHide(enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_SELINUX_HIDE, enabled).apply()
-        state = state.copy(selinuxHide = enabled)
-        append("[log] 隐藏 SELinux 状态 ${if (enabled) "开启" else "关闭"}")
     }
 
     fun setSafeMode(enabled: Boolean) {
@@ -1261,7 +1251,6 @@ class WinRootRunner(private val context: Context) {
                             selectedPkg,
                             selectedManager?.certSize ?: 0,
                             selectedManager?.certHash ?: "",
-                            state.selinuxHide,
                             state.safeMode,
                         )
                     } else if (runRoute == "CVE-2026-99233") {
@@ -1281,7 +1270,6 @@ class WinRootRunner(private val context: Context) {
                             selectedPkg,
                             selectedManager?.certSize ?: 0,
                             selectedManager?.certHash ?: "",
-                            state.selinuxHide,
                             state.safeMode,
                         )
                     } else if (runRoute == "CVE-2026-99235") {
@@ -1319,7 +1307,6 @@ class WinRootRunner(private val context: Context) {
                                 selectedPkg,
                                 selectedManager?.certSize ?: 0,
                                 selectedManager?.certHash ?: "",
-                                state.selinuxHide,
                             )
                         } else {
                             profileFile.copyTo(File(d99490, "99490.profile"), overwrite = true)
@@ -1368,7 +1355,7 @@ class WinRootRunner(private val context: Context) {
                             }
                             append("[stage] 官方 KernelSU 用户态 su overlay 已准备")
                         }
-                        script = buildScript(stage, route, managerIdentities, suOverlay, state.selinuxHide, state.safeMode)
+                        script = buildScript(stage, route, managerIdentities, suOverlay, state.safeMode)
                     }
                     }
                     append("[run] 引擎启动")
@@ -1513,7 +1500,7 @@ class WinRootRunner(private val context: Context) {
                         val postKsud = if (runRoute == "CVE-2026-99490") {
                             restoreEnforcingAfterRun(runTempDir)
                         } else null
-                        applySelinuxHide(state.selinuxHide, postKsud)
+                        forceDisableSelinuxHide(postKsud)
                         if (!safeModeHandledByEngine) {
                             applySafeMode(state.safeMode)
                         } else if (state.safeMode) {
@@ -1791,8 +1778,9 @@ class WinRootRunner(private val context: Context) {
         }
     }
 
-    private fun applySelinuxHide(enabled: Boolean, ksudHint: File? = null) {
-        val value = if (enabled) "1" else "0"
+    /** 路线脚本固定传 0；跑后再兜底把 selinux_hide 置 0，避免旧脚本默认开启。 */
+    private fun forceDisableSelinuxHide(ksudHint: File? = null) {
+        val value = "0"
         val head = if (ksudHint != null) {
             "K='${ksudHint.absolutePath.replace("'", "'\\''")}'; [ -x \"\$K\" ] || K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; "
         } else {
@@ -1811,10 +1799,9 @@ class WinRootRunner(private val context: Context) {
             val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8)
                 .readText().trim()
             process.waitFor()
-            append("[selinux] 隐藏 SELinux ${if (enabled) "开启" else "关闭"}: " +
-                out.replace("\n", " | "))
+            append("[selinux] 关闭 SELinux 隐藏: " + out.replace("\n", " | "))
         } catch (t: Throwable) {
-            append("[selinux] 切换失败: $t")
+            append("[selinux] 关闭 SELinux 隐藏失败: $t")
         }
     }
 
@@ -2435,7 +2422,6 @@ class WinRootRunner(private val context: Context) {
         route: String,
         managers: List<ManagerIdentity>,
         suOverlay: Boolean = false,
-        selinuxHide: Boolean = true,
         safeMode: Boolean = false,
     ): String {
         val ext = stage.absolutePath.replace("'", "'\\''")
@@ -2498,7 +2484,7 @@ class WinRootRunner(private val context: Context) {
                 "ls -l \"\$D/ksud\" \"\$D/exp99491\" 2>&1 || true\n" +
                 "ls -l /data/adb/ksud 2>&1 || true\n" +
                 managerEnv +
-                "export SELINUX_HIDE='${if (selinuxHide) 1 else 0}'\n" +
+                "export SELINUX_HIDE='0'\n" +
                 "export SAFE_MODE='${if (safeMode) 1 else 0}'\n" +
                 "cd \"\$D\"\n" +
                 "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud\" debug su 2>/dev/null | head -1) || true\n" +
@@ -2663,13 +2649,11 @@ class WinRootRunner(private val context: Context) {
         managerPkg: String,
         certSize: Int,
         certHash: String,
-        selinuxHide: Boolean,
     ): String {
         val ext = stage.absolutePath.replace("'", "'\\''")
         val rel = release.replace("'", "").replace("\n", "")
         val pkg = managerPkg.replace("'", "").replace("\n", "")
         val hash = certHash.replace("'", "").replace("\n", "")
-        val hide = if (selinuxHide) "1" else "0"
         return "set +e\n" +
                 "D=\$(mktemp -d /data/local/tmp/winroot-99490g554.XXXXXX 2>/dev/null)\n" +
                 "if [ -z \"\$D\" ] || [ ! -d \"\$D\" ]; then\n" +
@@ -2703,7 +2687,7 @@ class WinRootRunner(private val context: Context) {
                 "export CVE99491_MANAGER='$pkg'\n" +
                 "export CVE99490_CERT_SIZE='$certSize'\n" +
                 "export CVE99490_CERT_HASH='$hash'\n" +
-                "export CVE99490_SELINUX_HIDE='$hide'\n" +
+                "export CVE99490_SELINUX_HIDE='0'\n" +
                 "echo 'WRAP_EXEC'\n" +
                 "exec sh \"\$D/run-99490.sh\"\n"
     }
@@ -2742,7 +2726,6 @@ class WinRootRunner(private val context: Context) {
         selectedPkg: String?,
         managerCertSize: Int,
         managerCertHash: String,
-        selinuxHide: Boolean = true,
         safeMode: Boolean = false,
     ): String {
         val ext = stage.absolutePath.replace("'", "'\\''")
@@ -2787,8 +2770,8 @@ class WinRootRunner(private val context: Context) {
                 "export CVE53361_MANAGER_PKG=\"\$PKG\"\n" +
                 "export CVE53361_MANAGER_CERT_SIZE='$certSize'\n" +
                 "export CVE53361_MANAGER_CERT_HASH='$certHash'\n" +
-                "export SELINUX_HIDE='${if (selinuxHide) 1 else 0}'\n" +
-                "export HB53361_SELINUX_HIDE='${if (selinuxHide) 1 else 0}'\n" +
+                "export SELINUX_HIDE='0'\n" +
+                "export HB53361_SELINUX_HIDE='0'\n" +
                 "export SAFE_MODE='${if (safeMode) 1 else 0}'\n" +
                 "cd \"\$D\"\n" +
                 "PRE=\$(printf 'id\\nexit\\n' 2>/dev/null | LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib \"\$D/ksud-cleanroom\" debug su 2>/dev/null | head -1) || true\n" +
@@ -2804,7 +2787,6 @@ class WinRootRunner(private val context: Context) {
         selectedPkg: String?,
         managerCertSize: Int,
         managerCertHash: String,
-        selinuxHide: Boolean = true,
         safeMode: Boolean = false,
     ): String {
         val ext = stage.absolutePath.replace("'", "'\\''")
@@ -2832,7 +2814,7 @@ class WinRootRunner(private val context: Context) {
                 "\"\$D/cve99233-post.sh\" \"\$D/ksud\"\n" +
                 "chmod 644 \"\$D/profile\" \"\$D/syms\" \"\$D/kernelsu.ko\"\n" +
                 "printf '%s\\n' 'MANAGER_PKG=$pkg' 'MANAGER_CERT_SIZE=$certSize' " +
-                "'MANAGER_CERT_HASH=$certHash' 'SELINUX_HIDE=${if (selinuxHide) 1 else 0}' " +
+                "'MANAGER_CERT_HASH=$certHash' 'SELINUX_HIDE=0' " +
                 "'SAFE_MODE=${if (safeMode) 1 else 0}' > \"\$D/cve99233-post.env\"\n" +
                 "cp -f \"\$D/cve99233-post.sh\" /data/local/tmp/cve99233-post.sh\n" +
                 "cp -f \"\$D/cve99233-post.env\" /data/local/tmp/cve99233-post.env\n" +
@@ -2955,7 +2937,6 @@ private fun WinRootApp(runner: WinRootRunner) {
                         "settings" -> SettingsScreen(
                             followSystem = followSystem,
                             darkMode = darkMode,
-                            selinuxHide = state.selinuxHide,
                             safeMode = state.safeMode,
                             onFollowSystemChange = { enabled ->
                                 if (!enabled) {
@@ -2969,7 +2950,6 @@ private fun WinRootApp(runner: WinRootRunner) {
                                     .putBoolean(KEY_THEME_FOLLOW_SYSTEM, enabled)
                                     .apply()
                             },
-                            onSelinuxHideChange = { runner.setSelinuxHide(it) },
                             onSafeModeChange = { runner.setSafeMode(it) },
                             onBack = { showSettings = false },
                         )
@@ -4015,10 +3995,8 @@ private fun LogSection(state: WinRootState, runner: WinRootRunner) {
 private fun SettingsScreen(
     followSystem: Boolean,
     darkMode: Boolean,
-    selinuxHide: Boolean,
     safeMode: Boolean,
     onFollowSystemChange: (Boolean) -> Unit,
-    onSelinuxHideChange: (Boolean) -> Unit,
     onSafeModeChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -4082,19 +4060,6 @@ private fun SettingsScreen(
             BasicText("高级", style = TextStyle(
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = KText))
             Spacer(Modifier.height(4.dp))
-            BasicText("SELinux 显示", style = TextStyle(fontSize = 11.sp, color = KSub))
-            Spacer(Modifier.height(14.dp))
-            ToggleRow(
-                title = "隐藏 SELinux 状态",
-                subtitle = if (selinuxHide) {
-                    "已开启：对 App 伪造 SELinux 状态，管理器可能看不到真实状态"
-                } else {
-                    "已关闭：管理器/应用可读取真实 SELinux 状态"
-                },
-                checked = selinuxHide,
-                onToggle = onSelinuxHideChange,
-            )
-            Spacer(Modifier.height(14.dp))
             ToggleRow(
                 title = "安全模式",
                 subtitle = if (safeMode) {
