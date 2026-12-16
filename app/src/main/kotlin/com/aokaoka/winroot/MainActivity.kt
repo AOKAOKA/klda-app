@@ -1781,19 +1781,23 @@ class WinRootRunner(private val context: Context) {
     /** 路线脚本固定传 0；跑后再兜底把 selinux_hide 置 0，避免旧脚本默认开启。 */
     private fun forceDisableSelinuxHide(ksudHint: File? = null) {
         val value = "0"
-        val head = if (ksudHint != null) {
-            "K='${ksudHint.absolutePath.replace("'", "'\\''")}'; [ -x \"\$K\" ] || K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; "
+        val hint = if (ksudHint != null) {
+            "K='${ksudHint.absolutePath.replace("'", "'\\''")}'; "
         } else {
-            "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; "
+            "K=''; "
         }
-        val cmd = head +
+        val cmd = hint +
+                "if [ ! -x \"\$K\" ]; then " +
+                "K=/data/adb/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
                 "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; [ -x \"\$K\" ] || K=/data/local/tmp/ksud99490; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud-cleanroom; [ -x \"\$K\" ] || K=/data/local/tmp/winroot/ksud; " +
+                "if [ ! -x \"\$K\" ]; then for P in /data/local/tmp/winroot-*/ksud; do [ -x \"\$P\" ] && { K=\"\$P\"; break; }; done; fi; fi; " +
                 "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
                 "if [ -x \"\$K\" ]; then " +
                 "printf '%s\\nexit\\n' \"\$K feature set selinux_hide $value\" | \"\$K\" debug su 2>&1; " +
                 "printf '%s\\nexit\\n' \"\$K feature get selinux_hide\" | \"\$K\" debug su 2>&1; " +
                 "else SU=/data/adb/ksu/bin/su; [ -x \"\$SU\" ] || SU=su; " +
-                "\"\$SU\" -c \"\$K feature set selinux_hide $value\" 2>&1; fi"
+                "\"\$SU\" -c \"ksud feature set selinux_hide $value\" 2>&1; fi"
         try {
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8)

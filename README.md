@@ -53,6 +53,10 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.61`（versionCode `10161`）
+- APK sha256 `8f4c0a1b75684602991f236a8d003e35d24565be985aff758bf5ed7d97786af8`
+- 1.1.61：修复 1.1.60 在 99491 路线跑完后仍保留 `selinux_hide` 的问题：
+  关闭流程改为从临时目录定位 ksud 并回读状态；其余同 1.1.60。
 - KLDA `1.1.60`（versionCode `10160`）
 - APK sha256 `18a573e4fdd09404cc15156596a02a3d81475869e330daef5a1383137949bec8`
 - 1.1.60：移除 App 内「隐藏 SELinux 状态」开关、偏好与设置项；路线脚本
