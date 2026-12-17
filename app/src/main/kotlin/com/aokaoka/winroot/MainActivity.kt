@@ -1576,8 +1576,16 @@ class WinRootRunner(private val context: Context) {
     private fun compactLogLines(lines: List<String>): List<String> {
         val out = ArrayList<String>(lines.size)
         var attemptSeen = 0
+        var credleakSeen = 0
         for (line in lines) {
             val t = line.trim()
+            // 53361 credleak 会逐个打印几十到上千个 kmalloc 候选（日志 1713
+            // 单次 1393 行），上传时按 50:1 采样；关键阶段标记不受影响。
+            if (t.contains("[credleak] cand ")) {
+                credleakSeen++
+                if (credleakSeen % 50 == 1) out.add(line)
+                continue
+            }
             if (t.contains("[chain2] attempt ") || t.contains("[chain2] safe gate ") ||
                 t.contains("[chain2] safe layout ") || t.contains("[chain2] live OOB probe ") ||
                 t.contains("[chain2] purge watch ") || t.contains("[chain2] MSG_OOB ")) {
@@ -1797,7 +1805,17 @@ class WinRootRunner(private val context: Context) {
                 "printf '%s\\nexit\\n' \"\$K feature set selinux_hide $value\" | \"\$K\" debug su 2>&1; " +
                 "printf '%s\\nexit\\n' \"\$K feature get selinux_hide\" | \"\$K\" debug su 2>&1; " +
                 "else SU=/data/adb/ksu/bin/su; [ -x \"\$SU\" ] || SU=su; " +
-                "\"\$SU\" -c \"ksud feature set selinux_hide $value\" 2>&1; fi"
+                "\"\$SU\" -c 'K=/data/adb/ksud; " +
+                "for P in /data/adb/ksu/bin/ksud /data/local/tmp/klda-ksud /data/local/tmp/ksud " +
+                "/data/local/tmp/ksud99490 /data/local/tmp/ksud-cleanroom /data/local/tmp/winroot/ksud; " +
+                "do [ -x \"\$K\" ] || K=\"\$P\"; done; " +
+                "if [ ! -x \"\$K\" ]; then for P in /data/local/tmp/winroot-*/ksud; " +
+                "do [ -x \"\$P\" ] && { K=\"\$P\"; break; }; done; fi; " +
+                "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
+                "if [ -x \"\$K\" ]; then " +
+                "printf \"%s\\nexit\\n\" \"\$K feature set selinux_hide $value\" | \"\$K\" debug su 2>&1; " +
+                "printf \"%s\\nexit\\n\" \"\$K feature get selinux_hide\" | \"\$K\" debug su 2>&1; " +
+                "else ksud feature set selinux_hide $value 2>&1; fi' 2>&1; fi"
         try {
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8)

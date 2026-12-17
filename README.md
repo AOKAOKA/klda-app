@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.62`（versionCode `10162`）
+- APK sha256 `a5d7eebde24a2e78400a8395eb994f6e979a8726c3a86764ae8db8f1f9d55465`
+- 1.1.62：修复 99491 预检 `exit=9` 与 Shizuku 断线时的 `selinux_hide` 兜底
+  （su 回退按完整路径查找 ksud）；上传日志对 `[credleak] cand` 行按 50:1 采样；
+  服务端同步归一化同 boot 预检与 Shizuku 断线结果；其余同 1.1.61。
 - KLDA `1.1.61`（versionCode `10161`）
 - APK sha256 `8f4c0a1b75684602991f236a8d003e35d24565be985aff758bf5ed7d97786af8`
 - 1.1.61：修复 1.1.60 在 99491 路线跑完后仍保留 `selinux_hide` 的问题：
