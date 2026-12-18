@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.63`（versionCode `10163`）
+- APK sha256 `776e883bf8f7cc50467a5104d8a10de874555aaf4a09be5d8889948dc6444b09`
+- 1.1.63：自动选路改为状态优先（已验证可用 > 适配完成 > 测试中，同档 99491 优先）；
+  提权失败提示可切换其他路线；修复 99490 跑后恢复 Enforcing 找不到临时 ksud；
+  Shizuku 断开/异常时给出明确提示；上传日志 `[credleak] cand` 采样与 `selinux_hide` 完整路径回退。
 - KLDA `1.1.62`（versionCode `10162`）
 - APK sha256 `a5d7eebde24a2e78400a8395eb994f6e979a8726c3a86764ae8db8f1f9d55465`
 - 1.1.62：修复 99491 预检 `exit=9` 与 Shizuku 断线时的 `selinux_hide` 兜底

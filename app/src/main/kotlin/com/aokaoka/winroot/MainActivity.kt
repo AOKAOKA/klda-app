@@ -158,6 +158,13 @@ private fun routeStatusLabel(status: String): String = when (status) {
     else -> status
 }
 
+private fun routeStatusRank(status: String): Int = when (status) {
+    "verified" -> 0
+    "static" -> 1
+    "experimental" -> 2
+    else -> 3
+}
+
 private fun routeBlockedByManager(
     kernel: String,
     managerPkg: String?,
@@ -1480,14 +1487,14 @@ class WinRootRunner(private val context: Context) {
                     // 即使输出里出现过 u:r:ksu:s0 也不能算 root。
                     if (ksuHardFail) engineSawRoot = false
                     if (syscallBroken) {
-                        append("[run] 内核 syscall 钩子异常，已尝试卸载模块；请重启手机后再跑" +
+                        append("[run] 内核 syscall 钩子异常，已尝试卸载模块；可切换其他路线再试，或重启手机后再跑" +
                             if (state.managerPkg == "com.sukisu.nova") {
                                 "；SukiSU Nova 在此内核上可能不兼容，可改用官方 KernelSU"
                             } else "")
                         withContext(Dispatchers.Main) {
                             state = state.copy(root = "钩子异常", suggestReboot = true)
                         }
-                        toast("内核钩子异常，请重启后再试")
+                        toast("内核钩子异常，可切换其他路线或重启后再试")
                     } else {
                     // 引擎在泄漏阶段就失败时不会加载任何模块；此时后置
                     // ksud debug su 若成功，只可能是上一轮遗留的模块，不能算本轮 root。
@@ -1522,23 +1529,39 @@ class WinRootRunner(private val context: Context) {
                             }
                         }
                     } else if (rc == 0) {
-                        append("[run] 完成，但未检测到 root；建议重启手机后再跑")
+                        append("[run] 完成，但未检测到 root；可切换其他路线后再试（提示需重启时请先重启）")
                         withContext(Dispatchers.Main) {
                             state = state.copy(suggestReboot = true)
                         }
-                        toast("未检测到 root，建议重启后再试")
+                        toast("未检测到 root，可切换其他路线或重启后再试")
                     } else {
-                        append("[run] 失败；建议重启手机后再跑，并把日志发我")
+                        append("[run] 失败；可切换其他路线后再试，或重启手机后再跑并把日志发我")
                         withContext(Dispatchers.Main) {
                             state = state.copy(suggestReboot = true)
                         }
-                        toast("提权未成功，建议重启后再试")
+                        toast("提权未成功，可切换其他路线或重启后再试")
                     }
                     }
                 }
                 exportOk = if (liveUri != null) true else autoSaveLogs()
             } catch (t: Throwable) {
-                append("[run] 异常: $t")
+                val chainText = buildString {
+                    var c: Throwable? = t
+                    while (c != null) {
+                        append(c.message ?: c.javaClass.simpleName)
+                        append(' ')
+                        c = c.cause
+                    }
+                }
+                if (chainText.contains("InvocationTargetException") ||
+                    chainText.contains("DeadObjectException") ||
+                    chainText.contains("binder haven't been received") ||
+                    chainText.contains("Shizuku")
+                ) {
+                    append("[run] 异常: Shizuku 已断开或未响应（重启 Shizuku 后再试）")
+                } else {
+                    append("[run] 异常: $t；可切换其他路线后再试")
+                }
                 exportOk = if (liveUri != null) true else autoSaveLogs()
             } finally {
                 // 先做跑后清理，让清理结果进入日志和上传内容；再结束 live 会话。
@@ -1754,22 +1777,26 @@ class WinRootRunner(private val context: Context) {
 
     /** 99490 的 SELinux 阶段会打开 permissive；跑后用仍在的 ksud 恢复 Enforcing。 */
     private fun restoreEnforcingAfterRun(tempDir: String?): File? {
-        val candidates = buildList {
-            tempDir?.let { add(File(it, "ksud")) }
-            add(File("/data/local/tmp/ksud99490"))
-            add(File("/data/local/tmp/klda-ksud"))
-            add(File("/data/local/tmp/winroot/ksud"))
-            add(File("/data/adb/ksud"))
-        }
-        val ksud = candidates.firstOrNull { it.isFile }
-        if (ksud == null) {
-            append("[selinux] 找不到可用 ksud，跳过跑后 Enforcing 恢复")
-            return null
-        }
+        // 99490 的临时目录由 Shizuku shell（uid 2000）以 0700 创建，App 进程
+        // 自身 File.isFile 看不到里面的 ksud（1764 日志误报找不到）。改为在
+        // shell 内按候选路径查找并执行，和 forceDisableSelinuxHide 一致。
+        val hintPath = tempDir?.let { File(it, "ksud").absolutePath.replace("'", "'\\''") }
+        val hint = if (hintPath != null) "K='$hintPath'; " else "K=''; "
         return try {
-            val path = ksud.absolutePath.replace("'", "'\\''")
-            val cmd = "K='$path'; [ -x \"\$K\" ] || chmod 755 \"\$K\" 2>/dev/null; " +
-                "printf 'getenforce; setenforce 1; getenforce; exit\\n' | \"\$K\" debug su 2>&1"
+            val cmd = hint +
+                "if [ ! -x \"\$K\" ]; then K=/data/adb/ksud; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/klda-ksud; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud99490; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/ksud-cleanroom; " +
+                "[ -x \"\$K\" ] || K=/data/local/tmp/winroot/ksud; " +
+                "if [ ! -x \"\$K\" ]; then for P in /data/local/tmp/winroot-*/ksud; " +
+                "do [ -x \"\$P\" ] && { K=\"\$P\"; break; }; done; fi; fi; " +
+                "export LD_LIBRARY_PATH=/data/adb/ksu/lib64:/data/adb/ksu/lib; " +
+                "if [ -x \"\$K\" ]; then " +
+                "printf 'getenforce; setenforce 1; getenforce; exit\\n' | \"\$K\" debug su 2>&1; " +
+                "elif command -v su >/dev/null 2>&1; then su -c 'getenforce; setenforce 1; getenforce' 2>&1; " +
+                "else getenforce 2>&1; setenforce 1 2>&1; getenforce 2>&1; fi"
             val process = newShizukuProcess(arrayOf("sh", "-c", cmd))
             val out = process.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
             process.waitFor()
@@ -1779,10 +1806,10 @@ class WinRootRunner(private val context: Context) {
             if (lines.lastOrNull()?.contains("Enforcing") != true) {
                 append("[selinux] 未能恢复 Enforcing；建议重启后再试")
             }
-            ksud
+            tempDir?.let { File(it, "ksud") }
         } catch (t: Throwable) {
             append("[selinux] 跑后 Enforcing 恢复异常: $t")
-            ksud
+            tempDir?.let { File(it, "ksud") }
         }
     }
 
@@ -2236,19 +2263,20 @@ class WinRootRunner(private val context: Context) {
         append("[route] 手动选择提权路线：$route（已关闭自动选择）")
     }
 
-    /** 自动选择优先 99491；没有该路线时才跟服务器推荐，再退回保留当前路线。 */
+    /** 自动选择优先已验证可用的路线（verified），没有时可再退到
+     *  static/experimental；同档优先服务器推荐与 99491。 */
     private fun autoPreferredRoute(
         routes: List<ServerRouteSummary>,
         recommended: String?,
         blocked: (String) -> Boolean = { false },
     ): String? {
-        if (!blocked("CVE-2026-99491") &&
-            routes.any { it.id == "CVE-2026-99491" && it.status != "disabled" }) {
-            return "CVE-2026-99491"
-        }
-        return recommended?.takeIf { id ->
-            !blocked(id) && routes.any { it.id == id && it.status != "disabled" }
-        } ?: routes.firstOrNull { it -> !blocked(it.id) && it.status != "disabled" }?.id
+        val usable = routes.filter { it.status != "disabled" && !blocked(it.id) }
+        if (usable.isEmpty()) return null
+        val bestRank = usable.minOf { routeStatusRank(it.status) }
+        val tier = usable.filter { routeStatusRank(it.status) == bestRank }
+        return recommended?.takeIf { id -> tier.any { it.id == id } }
+            ?: tier.firstOrNull { it.id == "CVE-2026-99491" }?.id
+            ?: tier.first().id
     }
 
     fun setAutoRoute(enabled: Boolean) {
@@ -3295,6 +3323,14 @@ private fun MainScreen(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             ExecuteButton(state, runner)
+            if (state.suggestReboot && !state.running && state.root != "已就绪") {
+                Spacer(Modifier.height(6.dp))
+                BasicText(
+                    "提权未成功：可在上方「提权路线」切换其他路线后再试",
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    style = TextStyle(fontSize = 12.sp, color = KAmber),
+                )
+            }
             if (version.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 BasicText(
