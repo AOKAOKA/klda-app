@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.65`（versionCode `10165`）
+- APK sha256 `96fd950d01ecdf1f7be18098b8697fcb89d93e297955cd57be2d332e24f32693`
+- 1.1.65：官方 KernelSU 管理器版本兼容——按已安装管理器 versionCode 选择资产，
+  3.3.1 管理器（<32767）使用 3.3.1 兼容 KO/syms，3.3.2 管理器（>=32767）使用现有
+  KO/syms，覆盖 543 条通用官方路线；其余同 1.1.64。
 - KLDA `1.1.64`（versionCode `10164`）
 - APK sha256 `bceef859b5c3943d6db5f9871452c5d4a5b1962240587b33125776ed6d5e1380`
 - 1.1.64：新增 CVE-2026-143204（TCP OOO-queue UAF / Use-After-Rebirth）实验路线

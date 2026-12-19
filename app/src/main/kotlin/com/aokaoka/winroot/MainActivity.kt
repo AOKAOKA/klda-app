@@ -135,6 +135,7 @@ private const val KEY_SAFE_MODE = "safe_mode"
 private const val KEY_DISCLAIMER_ACK = "disclaimer_ack"
 private const val KEY_DARK_MODE = "dark_mode"
 private const val KEY_THEME_FOLLOW_SYSTEM = "theme_follow_system"
+private const val KSU_MANAGER_332_VERSION_CODE = 32767L
 
 private val MANAGER_PACKAGES = listOf(
     "me.weishu.kernelsu",
@@ -1224,9 +1225,31 @@ class WinRootRunner(private val context: Context) {
                     }
 
                     val profileRef = assets.getJSONObject("profile")
-                    val symsRef = assets.getJSONObject("syms")
-                    val koRef = assets.getJSONObject("ko").optJSONObject(branch)
-                        ?: throw IllegalStateException("服务器没有 $branch 分支的 KO")
+                    val koObject = assets.getJSONObject("ko")
+                    val managerKsuInfo = if (branch == "official") managerVersionInfo(selectedPkg) else null
+                    val legacyKsuManager = managerKsuInfo != null &&
+                        managerKsuInfo.first in 1 until KSU_MANAGER_332_VERSION_CODE
+                    val useLegacyOfficialKo = legacyKsuManager && koObject.has("official_legacy")
+                    val symsRef = if (useLegacyOfficialKo && assets.has("syms_legacy")) {
+                        assets.getJSONObject("syms_legacy")
+                    } else {
+                        assets.getJSONObject("syms")
+                    }
+                    val koRef = if (useLegacyOfficialKo) {
+                        koObject.getJSONObject("official_legacy")
+                    } else {
+                        koObject.optJSONObject(branch)
+                            ?: throw IllegalStateException("服务器没有 $branch 分支的 KO")
+                    }
+                    if (managerKsuInfo != null) {
+                        val koMode = when {
+                            useLegacyOfficialKo -> "3.3.1 兼容 KO"
+                            legacyKsuManager -> "现有 KO（无旧版专用资产）"
+                            else -> "当前 KO"
+                        }
+                        append("[stage] KernelSU 管理器 " +
+                            "${managerKsuInfo.second} (${managerKsuInfo.first}) → $koMode")
+                    }
                     val ksudRef = assets.optJSONObject("ksud")?.optJSONObject(branch)
                         ?: throw IllegalStateException("服务器没有 $branch 分支的 ksud")
                     val ksudFile = fetchAsset(ksudRef)
@@ -2417,6 +2440,13 @@ class WinRootRunner(private val context: Context) {
         val expectedLabels = expected.map { managerLabel(it) }.joinToString(" / ")
         val selectedLabel = managerLabel(selected)
         return "该内核的 KO 分支是 $expectedLabels；$selectedLabel 不是同一分支，可能提示“需要更新管理器”或功能不完整。"
+    }
+
+    private fun managerVersionInfo(pkg: String): Pair<Long, String> = try {
+        val pi = context.packageManager.getPackageInfo(pkg, 0)
+        pi.longVersionCode to (pi.versionName ?: "?")
+    } catch (_: Throwable) {
+        0L to "?"
     }
 
     private fun installedManagerOptions(): List<ManagerOption> {
