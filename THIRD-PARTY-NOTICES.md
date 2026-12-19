@@ -34,6 +34,8 @@ App 层源码使用/依赖的第三方项目：
 或 `ksud`。如果后续把相关资产加入发行包，需要同时满足上游许可证：
 
 - KernelSU / SukiSU Nova：GPL-3.0（提供对应源码和构建脚本）
+- CVE-2026-143204：GPL-2.0（AwesomeHyper 上游）；发行包包含适配后的
+  `exp99491` / `cve143204_helper`，需保留 GPL-2.0 许可证、上游地址与修改说明
 - CVE-2026-99233 上游：MPL-2.0（保留许可证和修改说明）
 - CVE-2026-98260：MIT（woshigenm 上游）；发行包包含重建后的
   `magicroot` / `libmagicroot.so`，需保留 MIT 声明与上游地址

@@ -53,6 +53,11 @@ manifest。`ServerClient.kt` 里的 `SERVER_KEY_ID` / `SERVER_PUBLIC_KEY_B64`
 
 ## 当前对应版本
 
+- KLDA `1.1.64`（versionCode `10164`）
+- APK sha256 `bceef859b5c3943d6db5f9871452c5d4a5b1962240587b33125776ed6d5e1380`
+- 1.1.64：新增 CVE-2026-143204（TCP OOO-queue UAF / Use-After-Rebirth）实验路线
+  入口与 6.1/6.6/6.12/6.18 适配（94 颗内核）；设置中「跟随系统主题」默认开启；
+  关于页补充 GPL-2.0 声明；跑后恢复 Enforcing 覆盖新路线。
 - KLDA `1.1.63`（versionCode `10163`）
 - APK sha256 `776e883bf8f7cc50467a5104d8a10de874555aaf4a09be5d8889948dc6444b09`
 - 1.1.63：自动选路改为状态优先（已验证可用 > 适配完成 > 测试中，同档 99491 优先）；

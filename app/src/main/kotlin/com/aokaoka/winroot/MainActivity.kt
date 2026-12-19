@@ -143,6 +143,7 @@ private val MANAGER_PACKAGES = listOf(
 
 private val EXPLOIT_ROUTES = listOf(
     "CVE-2026-99491",
+    "CVE-2026-143204",
     "CVE-2026-53361",
     "CVE-2026-99233",
     "CVE-2026-99235",
@@ -206,6 +207,7 @@ private val EXPLOIT_REPOS = listOf(
     Repo("CVE-2026-99233", "tracefs fake ring-buffer 写", "https://github.com/Aoki-Shinshi/CVE-2026-99233"),
     Repo("CVE-2026-99235", "tracefs hist field-var UAF", "https://github.com/Aoki-Shinshi/CVE-2026-99235"),
     Repo("CVE-2026-99490", "Wacom shared->pen UAF 写", "https://github.com/Aoki-Shinshi/CVE-2026-99490"),
+    Repo("CVE-2026-143204", "TCP OOO-queue UAF（Use-After-Rebirth）", "https://github.com/AwesomeHyper/CVE-2026-143204"),
     Repo("KernelSU", "官方管理器 / ksud / 6.6 LKM", "https://github.com/tiann/KernelSU"),
     Repo("SukiSU Nova", "SukiSU Nova 分支", "https://github.com/SukiSU-Nova/SukiSU-Nova"),
 )
@@ -1504,7 +1506,9 @@ class WinRootRunner(private val context: Context) {
                     }
                     val rooted = checkRootInternal(managerRegistered, engineSawRoot) && !leakFailedPreWrite
                     if (rooted) {
-                        val postKsud = if (runRoute == "CVE-2026-99490") {
+                        val postKsud = if (runRoute == "CVE-2026-99490" ||
+                            runRoute == "CVE-2026-143204"
+                        ) {
                             restoreEnforcingAfterRun(runTempDir)
                         } else null
                         forceDisableSelinuxHide(postKsud)
@@ -2956,7 +2960,7 @@ private fun WinRootApp(runner: WinRootRunner) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     var manualDark by remember { mutableStateOf(prefs.getBoolean(KEY_DARK_MODE, false)) }
     var followSystem by remember {
-        mutableStateOf(prefs.getBoolean(KEY_THEME_FOLLOW_SYSTEM, false))
+        mutableStateOf(prefs.getBoolean(KEY_THEME_FOLLOW_SYSTEM, true))
     }
     val systemDark = isSystemInDarkTheme()
     val darkMode = if (followSystem) systemDark else manualDark
@@ -4310,6 +4314,7 @@ private fun AboutScreen(onBack: () -> Unit) {
                     "• CVE-2026-99233：MPL-2.0\n" +
                     "• CVE-2026-99235：MPL-2.0\n" +
                     "• CVE-2026-99490：MPL-2.0\n" +
+                    "• CVE-2026-143204：GPL-2.0（AwesomeHyper 移植）\n" +
                     "• CVE-2026-98260：MIT（woshigenm 上游重建）\n" +
                     "• KernelSU / SukiSU Nova：GPL-3.0\n" +
                     "• ko_patch：MIT\n" +
